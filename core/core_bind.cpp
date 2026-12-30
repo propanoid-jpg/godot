@@ -1960,6 +1960,14 @@ Dictionary Engine::get_version_info() const {
 	return ::Engine::get_singleton()->get_version_info();
 }
 
+Dictionary Engine::get_mm_fork_info() const {
+	return ::Engine::get_singleton()->get_mm_fork_info();
+}
+
+bool Engine::has_mm_fork_feature(const StringName &p_feature) const {
+	return ::Engine::get_singleton()->has_mm_fork_feature(p_feature);
+}
+
 Dictionary Engine::get_author_info() const {
 	return ::Engine::get_singleton()->get_author_info();
 }
@@ -2118,6 +2126,8 @@ void Engine::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_main_loop"), &Engine::get_main_loop);
 
 	ClassDB::bind_method(D_METHOD("get_version_info"), &Engine::get_version_info);
+	ClassDB::bind_method(D_METHOD("get_mm_fork_info"), &Engine::get_mm_fork_info);
+	ClassDB::bind_method(D_METHOD("has_mm_fork_feature", "feature"), &Engine::has_mm_fork_feature);
 	ClassDB::bind_method(D_METHOD("get_author_info"), &Engine::get_author_info);
 	ClassDB::bind_method(D_METHOD("get_copyright_info"), &Engine::get_copyright_info);
 	ClassDB::bind_method(D_METHOD("get_donor_info"), &Engine::get_donor_info);

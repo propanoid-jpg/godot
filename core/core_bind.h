@@ -599,6 +599,8 @@ public:
 	MainLoop *get_main_loop() const;
 
 	Dictionary get_version_info() const;
+	Dictionary get_mm_fork_info() const;
+	bool has_mm_fork_feature(const StringName &p_feature) const;
 	Dictionary get_author_info() const;
 	TypedArray<Dictionary> get_copyright_info() const;
 	Dictionary get_donor_info() const;

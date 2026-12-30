@@ -174,6 +174,38 @@ Dictionary Engine::get_version_info() const {
 	return dict;
 }
 
+Dictionary Engine::get_mm_fork_info() const {
+	Dictionary info;
+	info["fork"] = String("propanoid-jpg/godot");
+	info["branch"] = String("mm-4.7.1");
+	info["base_version"] = String("4.7.1-stable");
+	info["abi_generation"] = 1;
+	String hash = String(GODOT_VERSION_HASH);
+	info["commit"] = hash.is_empty() ? String("unknown") : hash;
+
+	PackedStringArray features;
+	features.push_back("multimesh_indirect_command_lifetime");
+	features.push_back("resource_loader_unclaimed_token_cleanup");
+#if defined(D3D12_ENABLED)
+	features.push_back("d3d12");
+#endif
+	info["features"] = features;
+	return info;
+}
+
+bool Engine::has_mm_fork_feature(const StringName &p_feature) const {
+	const String feature = p_feature;
+	if (feature == "multimesh_indirect_command_lifetime" || feature == "resource_loader_unclaimed_token_cleanup") {
+		return true;
+	}
+#if defined(D3D12_ENABLED)
+	if (feature == "d3d12") {
+		return true;
+	}
+#endif
+	return false;
+}
+
 static Array array_from_info(const char *const *info_list) {
 	Array arr;
 	for (int i = 0; info_list[i] != nullptr; i++) {

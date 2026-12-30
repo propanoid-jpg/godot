@@ -233,6 +233,10 @@ void ResourceLoader::LoadToken::clear() {
 
 		if (!local_path.is_empty()) {
 			if (task_if_unregistered) {
+				if (task_if_unregistered->task_id && !task_if_unregistered->awaited) {
+					task_to_await = task_if_unregistered->task_id;
+				}
+				DEV_ASSERT(task_if_unregistered->status == THREAD_LOAD_FAILED || task_if_unregistered->status == THREAD_LOAD_LOADED);
 				memdelete(task_if_unregistered);
 				task_if_unregistered = nullptr;
 			} else {
@@ -506,14 +510,17 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 		}
 
 		if (status != THREAD_LOAD_IN_PROGRESS) {
-			load_task.load_token->unreference();
 			thread_load_mutex.lock();
+			LoadToken *load_token = load_task.load_token;
 			if (thread_waiting_on_backup.is_empty()) {
 				thread_waiting_on.erase(thread_index);
 			} else {
 				thread_waiting_on[thread_index] = thread_waiting_on_backup;
 			}
 			thread_load_mutex.unlock();
+			if (load_token->unreference()) {
+				memdelete(load_token);
+			}
 			return;
 		}
 
@@ -669,10 +676,14 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 		WorkerThreadPool::get_singleton()->notify_yield_over(tid);
 	}
 
+	LoadToken *load_token = load_task.load_token;
+	String completed_local_path = is_print_verbose_enabled() ? load_task.local_path : String();
 	thread_load_mutex.unlock();
 
 	// It's safe now to let the task go in case no one else was grabbing the token.
-	load_task.load_token->unreference();
+	if (load_token->unreference()) {
+		memdelete(load_token);
+	}
 
 	if (load_nesting == 0) {
 		if (own_mq_override) {
@@ -683,7 +694,7 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 
 	curr_load_task = curr_load_task_backup;
 
-	print_verbose(vformat("Completed load for: '%s' remapped '%s' at thread %d", load_task.local_path, remapped_path, thread_index));
+	print_verbose(vformat("Completed load for: '%s' remapped '%s' at thread %d", completed_local_path, remapped_path, thread_index));
 }
 
 String ResourceLoader::_validate_local_path(const String &p_path) {
@@ -1607,6 +1618,16 @@ void ResourceLoader::clear_thread_load_tasks() {
 				}
 			}
 		}
+		for (const KeyValue<String, ResourceLoader::LoadToken *> &E : user_load_tokens) {
+			ThreadLoadTask *unregistered = E.value ? E.value->task_if_unregistered : nullptr;
+			if (unregistered && unregistered->status == THREAD_LOAD_IN_PROGRESS) {
+				if (unregistered->cond_var && unregistered->need_wait) {
+					unregistered->cond_var->notify_all();
+				}
+				unregistered->need_wait = false;
+				none_running = false;
+			}
+		}
 		if (none_running) {
 			break;
 		}
@@ -1628,7 +1649,16 @@ void ResourceLoader::clear_thread_load_tasks() {
 		DEV_ASSERT(user_token->user_rc > 0 && !user_token->user_path.is_empty());
 		user_token->user_path.clear();
 		user_token->user_rc = 0;
-		user_token->unreference();
+
+		thread_load_lock.temp_unlock();
+		user_token->clear();
+		if (user_token->unreference()) {
+			memdelete(user_token);
+		} else if (user_token->unreference()) {
+			// A worker task that exited early under cleaning_tasks skipped its trailing unreference().
+			memdelete(user_token);
+		}
+		thread_load_lock.temp_relock();
 	}
 
 	thread_load_tasks.clear();
