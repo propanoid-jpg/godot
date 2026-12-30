@@ -450,6 +450,8 @@ public:
 	FUNC1RC(RID, multimesh_get_command_buffer_rd_rid, RID)
 	FUNC1RC(RID, multimesh_get_buffer_rd_rid, RID)
 	FUNC1RC(Vector<float>, multimesh_get_buffer, RID)
+	FUNC7R(Error, multimesh_set_indirect_command_buffer, RID, RID, uint32_t, uint32_t, uint32_t, RID, uint32_t)
+	FUNC3R(Error, multimesh_set_indirect_instance_remap_buffer, RID, RID, uint32_t)
 
 	FUNC3(multimesh_set_buffer_interpolated, RID, const Vector<float> &, const Vector<float> &)
 	FUNC2(multimesh_set_physics_interpolated, RID, bool)

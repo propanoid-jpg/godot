@@ -179,15 +179,19 @@ Dictionary Engine::get_mm_fork_info() const {
 	info["fork"] = String("propanoid-jpg/godot");
 	info["branch"] = String("mm-4.7.1");
 	info["base_version"] = String("4.7.1-stable");
-	info["abi_generation"] = 1;
+	info["abi_generation"] = 2;
 	String hash = String(GODOT_VERSION_HASH);
 	info["commit"] = hash.is_empty() ? String("unknown") : hash;
 
 	PackedStringArray features;
 	features.push_back("multimesh_indirect_command_lifetime");
 	features.push_back("resource_loader_unclaimed_token_cleanup");
+	features.push_back("spatial_shader_readonly_storage_buffer");
+	features.push_back("compositor_effect_pre_depth");
 #if defined(D3D12_ENABLED)
 	features.push_back("d3d12");
+	features.push_back("multimesh_external_indirect_multi_draw");
+	features.push_back("compute_list_resource_uav_barriers");
 #endif
 	info["features"] = features;
 	return info;
@@ -195,11 +199,16 @@ Dictionary Engine::get_mm_fork_info() const {
 
 bool Engine::has_mm_fork_feature(const StringName &p_feature) const {
 	const String feature = p_feature;
-	if (feature == "multimesh_indirect_command_lifetime" || feature == "resource_loader_unclaimed_token_cleanup") {
+	if (feature == "multimesh_indirect_command_lifetime" ||
+			feature == "resource_loader_unclaimed_token_cleanup" ||
+			feature == "spatial_shader_readonly_storage_buffer" ||
+			feature == "compositor_effect_pre_depth") {
 		return true;
 	}
 #if defined(D3D12_ENABLED)
-	if (feature == "d3d12") {
+	if (feature == "d3d12" ||
+			feature == "multimesh_external_indirect_multi_draw" ||
+			feature == "compute_list_resource_uav_barriers") {
 		return true;
 	}
 #endif

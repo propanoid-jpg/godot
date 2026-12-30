@@ -151,6 +151,8 @@ public:
 	virtual RID multimesh_get_command_buffer_rd_rid(RID p_multimesh) const;
 	virtual RID multimesh_get_buffer_rd_rid(RID p_multimesh) const;
 	virtual Vector<float> multimesh_get_buffer(RID p_multimesh) const;
+	virtual Error multimesh_set_indirect_command_buffer(RID p_multimesh, RID p_command_buffer, uint32_t p_max_draw_count = 1, uint32_t p_command_offset = 0, uint32_t p_command_stride = 0, RID p_count_buffer = RID(), uint32_t p_count_offset = 0);
+	virtual Error multimesh_set_indirect_instance_remap_buffer(RID p_multimesh, RID p_instance_remap_buffer, uint32_t p_instance_remap_offset = 0);
 
 	virtual void multimesh_set_buffer_interpolated(RID p_multimesh, const Vector<float> &p_buffer, const Vector<float> &p_buffer_prev);
 	virtual void multimesh_set_physics_interpolated(RID p_multimesh, bool p_interpolated);
@@ -191,6 +193,8 @@ public:
 	virtual RID _multimesh_get_command_buffer_rd_rid(RID p_multimesh) const = 0;
 	virtual RID _multimesh_get_buffer_rd_rid(RID p_multimesh) const = 0;
 	virtual Vector<float> _multimesh_get_buffer(RID p_multimesh) const = 0;
+	virtual Error _multimesh_set_indirect_command_buffer(RID p_multimesh, RID p_command_buffer, uint32_t p_max_draw_count = 1, uint32_t p_command_offset = 0, uint32_t p_command_stride = 0, RID p_count_buffer = RID(), uint32_t p_count_offset = 0) { return ERR_UNAVAILABLE; }
+	virtual Error _multimesh_set_indirect_instance_remap_buffer(RID p_multimesh, RID p_instance_remap_buffer, uint32_t p_instance_remap_offset = 0) { return ERR_UNAVAILABLE; }
 
 	virtual void _multimesh_set_visible_instances(RID p_multimesh, int p_visible) = 0;
 	virtual int _multimesh_get_visible_instances(RID p_multimesh) const = 0;

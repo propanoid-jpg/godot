@@ -862,6 +862,23 @@ void RenderingDeviceGraph::_run_compute_list_command(RDD::CommandBufferID p_comm
 				driver->command_compute_dispatch_indirect(p_command_buffer, dispatch_indirect_instruction->buffer, dispatch_indirect_instruction->offset);
 				instruction_data_cursor += sizeof(ComputeListDispatchIndirectInstruction);
 			} break;
+			case ComputeListInstruction::TYPE_PIPELINE_BARRIER: {
+				const ComputeListPipelineBarrierInstruction *barrier_instruction = reinterpret_cast<const ComputeListPipelineBarrierInstruction *>(instruction);
+				if (driver_honors_barriers) {
+					driver->command_pipeline_barrier(
+							p_command_buffer,
+							barrier_instruction->src_stages,
+							barrier_instruction->dst_stages,
+							VectorView<RDD::MemoryAccessBarrier>(barrier_instruction->memory_barriers(), barrier_instruction->memory_barriers_count),
+							VectorView<RDD::BufferBarrier>(barrier_instruction->buffer_barriers(), barrier_instruction->buffer_barriers_count),
+							VectorView<RDD::TextureBarrier>(barrier_instruction->texture_barriers(), barrier_instruction->texture_barriers_count),
+							VectorView<RDD::AccelerationStructureBarrier>());
+				}
+				instruction_data_cursor += sizeof(ComputeListPipelineBarrierInstruction);
+				instruction_data_cursor += sizeof(RDD::MemoryAccessBarrier) * barrier_instruction->memory_barriers_count;
+				instruction_data_cursor += sizeof(RDD::BufferBarrier) * barrier_instruction->buffer_barriers_count;
+				instruction_data_cursor += sizeof(RDD::TextureBarrier) * barrier_instruction->texture_barriers_count;
+			} break;
 			case ComputeListInstruction::TYPE_SET_PUSH_CONSTANT: {
 				const ComputeListSetPushConstantInstruction *set_push_constant_instruction = reinterpret_cast<const ComputeListSetPushConstantInstruction *>(instruction);
 				const VectorView push_constant_data_view(reinterpret_cast<const uint32_t *>(set_push_constant_instruction->data()), set_push_constant_instruction->size / sizeof(uint32_t));
@@ -980,6 +997,16 @@ void RenderingDeviceGraph::_run_draw_list_command(RDD::CommandBufferID p_command
 				const DrawListDrawIndexedIndirectInstruction *draw_indexed_indirect_instruction = reinterpret_cast<const DrawListDrawIndexedIndirectInstruction *>(instruction);
 				driver->command_render_draw_indexed_indirect(p_command_buffer, draw_indexed_indirect_instruction->buffer, draw_indexed_indirect_instruction->offset, draw_indexed_indirect_instruction->draw_count, draw_indexed_indirect_instruction->stride);
 				instruction_data_cursor += sizeof(DrawListDrawIndexedIndirectInstruction);
+			} break;
+			case DrawListInstruction::TYPE_DRAW_INDIRECT_COUNT: {
+				const DrawListDrawIndirectCountInstruction *draw_indirect_count_instruction = reinterpret_cast<const DrawListDrawIndirectCountInstruction *>(instruction);
+				driver->command_render_draw_indirect_count(p_command_buffer, draw_indirect_count_instruction->buffer, draw_indirect_count_instruction->offset, draw_indirect_count_instruction->count_buffer, draw_indirect_count_instruction->count_buffer_offset, draw_indirect_count_instruction->max_draw_count, draw_indirect_count_instruction->stride);
+				instruction_data_cursor += sizeof(DrawListDrawIndirectCountInstruction);
+			} break;
+			case DrawListInstruction::TYPE_DRAW_INDEXED_INDIRECT_COUNT: {
+				const DrawListDrawIndexedIndirectCountInstruction *draw_indexed_indirect_count_instruction = reinterpret_cast<const DrawListDrawIndexedIndirectCountInstruction *>(instruction);
+				driver->command_render_draw_indexed_indirect_count(p_command_buffer, draw_indexed_indirect_count_instruction->buffer, draw_indexed_indirect_count_instruction->offset, draw_indexed_indirect_count_instruction->count_buffer, draw_indexed_indirect_count_instruction->count_buffer_offset, draw_indexed_indirect_count_instruction->max_draw_count, draw_indexed_indirect_count_instruction->stride);
+				instruction_data_cursor += sizeof(DrawListDrawIndexedIndirectCountInstruction);
 			} break;
 			case DrawListInstruction::TYPE_EXECUTE_COMMANDS: {
 				const DrawListExecuteCommandsInstruction *execute_commands_instruction = reinterpret_cast<const DrawListExecuteCommandsInstruction *>(instruction);
@@ -1574,6 +1601,16 @@ void RenderingDeviceGraph::_print_draw_list(const uint8_t *p_instruction_data, u
 				print_line("\tDRAW INDEXED INDIRECT BUFFER ID", itos(draw_indexed_indirect_instruction->buffer.id), "OFFSET", draw_indexed_indirect_instruction->offset, "DRAW COUNT", draw_indexed_indirect_instruction->draw_count, "STRIDE", draw_indexed_indirect_instruction->stride);
 				instruction_data_cursor += sizeof(DrawListDrawIndexedIndirectInstruction);
 			} break;
+			case DrawListInstruction::TYPE_DRAW_INDIRECT_COUNT: {
+				const DrawListDrawIndirectCountInstruction *draw_indirect_count_instruction = reinterpret_cast<const DrawListDrawIndirectCountInstruction *>(instruction);
+				print_line("\tDRAW INDIRECT COUNT BUFFER ID", itos(draw_indirect_count_instruction->buffer.id), "OFFSET", draw_indirect_count_instruction->offset, "COUNT BUFFER ID", itos(draw_indirect_count_instruction->count_buffer.id), "COUNT OFFSET", draw_indirect_count_instruction->count_buffer_offset, "MAX DRAW COUNT", draw_indirect_count_instruction->max_draw_count, "STRIDE", draw_indirect_count_instruction->stride);
+				instruction_data_cursor += sizeof(DrawListDrawIndirectCountInstruction);
+			} break;
+			case DrawListInstruction::TYPE_DRAW_INDEXED_INDIRECT_COUNT: {
+				const DrawListDrawIndexedIndirectCountInstruction *draw_indexed_indirect_count_instruction = reinterpret_cast<const DrawListDrawIndexedIndirectCountInstruction *>(instruction);
+				print_line("\tDRAW INDEXED INDIRECT COUNT BUFFER ID", itos(draw_indexed_indirect_count_instruction->buffer.id), "OFFSET", draw_indexed_indirect_count_instruction->offset, "COUNT BUFFER ID", itos(draw_indexed_indirect_count_instruction->count_buffer.id), "COUNT OFFSET", draw_indexed_indirect_count_instruction->count_buffer_offset, "MAX DRAW COUNT", draw_indexed_indirect_count_instruction->max_draw_count, "STRIDE", draw_indexed_indirect_count_instruction->stride);
+				instruction_data_cursor += sizeof(DrawListDrawIndexedIndirectCountInstruction);
+			} break;
 			case DrawListInstruction::TYPE_EXECUTE_COMMANDS: {
 				print_line("\tEXECUTE COMMANDS");
 				instruction_data_cursor += sizeof(DrawListExecuteCommandsInstruction);
@@ -1691,6 +1728,14 @@ void RenderingDeviceGraph::_print_compute_list(const uint8_t *p_instruction_data
 				const ComputeListDispatchIndirectInstruction *dispatch_indirect_instruction = reinterpret_cast<const ComputeListDispatchIndirectInstruction *>(instruction);
 				print_line("\tDISPATCH INDIRECT BUFFER ID", itos(dispatch_indirect_instruction->buffer.id), "OFFSET", dispatch_indirect_instruction->offset);
 				instruction_data_cursor += sizeof(ComputeListDispatchIndirectInstruction);
+			} break;
+			case ComputeListInstruction::TYPE_PIPELINE_BARRIER: {
+				const ComputeListPipelineBarrierInstruction *barrier_instruction = reinterpret_cast<const ComputeListPipelineBarrierInstruction *>(instruction);
+				print_line("\tPIPELINE BARRIER MEM", barrier_instruction->memory_barriers_count, "BUF", barrier_instruction->buffer_barriers_count, "TEX", barrier_instruction->texture_barriers_count);
+				instruction_data_cursor += sizeof(ComputeListPipelineBarrierInstruction);
+				instruction_data_cursor += sizeof(RDD::MemoryAccessBarrier) * barrier_instruction->memory_barriers_count;
+				instruction_data_cursor += sizeof(RDD::BufferBarrier) * barrier_instruction->buffer_barriers_count;
+				instruction_data_cursor += sizeof(RDD::TextureBarrier) * barrier_instruction->texture_barriers_count;
 			} break;
 			case ComputeListInstruction::TYPE_SET_PUSH_CONSTANT: {
 				const ComputeListSetPushConstantInstruction *set_push_constant_instruction = reinterpret_cast<const ComputeListSetPushConstantInstruction *>(instruction);
@@ -2068,6 +2113,37 @@ void RenderingDeviceGraph::add_compute_list_dispatch_indirect(RDD::BufferID p_bu
 	compute_instruction_list.stages.set_flag(RDD::PIPELINE_STAGE_DRAW_INDIRECT_BIT);
 }
 
+void RenderingDeviceGraph::add_compute_list_pipeline_barrier(BitField<RDD::PipelineStageBits> p_src_stages, BitField<RDD::PipelineStageBits> p_dst_stages, VectorView<RDD::MemoryAccessBarrier> p_memory_barriers, VectorView<RDD::BufferBarrier> p_buffer_barriers, VectorView<RDD::TextureBarrier> p_texture_barriers) {
+	const uint32_t instruction_size = sizeof(ComputeListPipelineBarrierInstruction) +
+			sizeof(RDD::MemoryAccessBarrier) * p_memory_barriers.size() +
+			sizeof(RDD::BufferBarrier) * p_buffer_barriers.size() +
+			sizeof(RDD::TextureBarrier) * p_texture_barriers.size();
+	ComputeListPipelineBarrierInstruction *instruction = reinterpret_cast<ComputeListPipelineBarrierInstruction *>(_allocate_compute_list_instruction(instruction_size));
+	instruction->type = ComputeListInstruction::TYPE_PIPELINE_BARRIER;
+	instruction->src_stages = p_src_stages;
+	instruction->dst_stages = p_dst_stages;
+	instruction->memory_barriers_count = p_memory_barriers.size();
+	instruction->buffer_barriers_count = p_buffer_barriers.size();
+	instruction->texture_barriers_count = p_texture_barriers.size();
+
+	RDD::MemoryAccessBarrier *memory_barriers = instruction->memory_barriers();
+	for (uint32_t i = 0; i < instruction->memory_barriers_count; i++) {
+		memory_barriers[i] = p_memory_barriers[i];
+	}
+
+	RDD::BufferBarrier *buffer_barriers = instruction->buffer_barriers();
+	for (uint32_t i = 0; i < instruction->buffer_barriers_count; i++) {
+		buffer_barriers[i] = p_buffer_barriers[i];
+	}
+
+	RDD::TextureBarrier *texture_barriers = instruction->texture_barriers();
+	for (uint32_t i = 0; i < instruction->texture_barriers_count; i++) {
+		texture_barriers[i] = p_texture_barriers[i];
+	}
+
+	compute_instruction_list.stages = compute_instruction_list.stages | p_src_stages | p_dst_stages;
+}
+
 void RenderingDeviceGraph::add_compute_list_set_push_constant(RDD::ShaderID p_shader, const void *p_data, uint32_t p_data_size) {
 	uint32_t instruction_size = sizeof(ComputeListSetPushConstantInstruction) + p_data_size;
 	ComputeListSetPushConstantInstruction *instruction = reinterpret_cast<ComputeListSetPushConstantInstruction *>(_allocate_compute_list_instruction(instruction_size));
@@ -2095,12 +2171,17 @@ void RenderingDeviceGraph::add_compute_list_usage(ResourceTracker *p_tracker, Re
 		compute_instruction_list.command_tracker_usages.push_back(p_usage);
 		p_tracker->compute_list_index = compute_instruction_list.index;
 		p_tracker->compute_list_usage = p_usage;
+	} else if (p_tracker->compute_list_usage != p_usage) {
+		if (_is_write_usage(p_usage) && !_is_write_usage(p_tracker->compute_list_usage)) {
+			for (uint32_t i = 0; i < compute_instruction_list.command_trackers.size(); i++) {
+				if (compute_instruction_list.command_trackers[i] == p_tracker) {
+					compute_instruction_list.command_tracker_usages[i] = p_usage;
+					break;
+				}
+			}
+			p_tracker->compute_list_usage = p_usage;
+		}
 	}
-#ifdef DEV_ENABLED
-	else if (p_tracker->compute_list_usage != p_usage) {
-		ERR_FAIL_MSG(vformat("Tracker can't have more than one type of usage in the same compute list. Compute list usage is %s and the requested usage is %s.", _usage_to_string(p_tracker->compute_list_usage), _usage_to_string(p_usage)));
-	}
-#endif
 }
 
 void RenderingDeviceGraph::add_compute_list_usages(VectorView<ResourceTracker *> p_trackers, VectorView<ResourceUsage> p_usages) {
@@ -2240,6 +2321,30 @@ void RenderingDeviceGraph::add_draw_list_draw_indexed_indirect(RDD::BufferID p_b
 	instruction->buffer = p_buffer;
 	instruction->offset = p_offset;
 	instruction->draw_count = p_draw_count;
+	instruction->stride = p_stride;
+	draw_instruction_list.stages.set_flag(RDD::PIPELINE_STAGE_DRAW_INDIRECT_BIT);
+}
+
+void RenderingDeviceGraph::add_draw_list_draw_indirect_count(RDD::BufferID p_buffer, uint32_t p_offset, RDD::BufferID p_count_buffer, uint32_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
+	DrawListDrawIndirectCountInstruction *instruction = reinterpret_cast<DrawListDrawIndirectCountInstruction *>(_allocate_draw_list_instruction(sizeof(DrawListDrawIndirectCountInstruction)));
+	instruction->type = DrawListInstruction::TYPE_DRAW_INDIRECT_COUNT;
+	instruction->buffer = p_buffer;
+	instruction->offset = p_offset;
+	instruction->count_buffer = p_count_buffer;
+	instruction->count_buffer_offset = p_count_buffer_offset;
+	instruction->max_draw_count = p_max_draw_count;
+	instruction->stride = p_stride;
+	draw_instruction_list.stages.set_flag(RDD::PIPELINE_STAGE_DRAW_INDIRECT_BIT);
+}
+
+void RenderingDeviceGraph::add_draw_list_draw_indexed_indirect_count(RDD::BufferID p_buffer, uint32_t p_offset, RDD::BufferID p_count_buffer, uint32_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
+	DrawListDrawIndexedIndirectCountInstruction *instruction = reinterpret_cast<DrawListDrawIndexedIndirectCountInstruction *>(_allocate_draw_list_instruction(sizeof(DrawListDrawIndexedIndirectCountInstruction)));
+	instruction->type = DrawListInstruction::TYPE_DRAW_INDEXED_INDIRECT_COUNT;
+	instruction->buffer = p_buffer;
+	instruction->offset = p_offset;
+	instruction->count_buffer = p_count_buffer;
+	instruction->count_buffer_offset = p_count_buffer_offset;
+	instruction->max_draw_count = p_max_draw_count;
 	instruction->stride = p_stride;
 	draw_instruction_list.stages.set_flag(RDD::PIPELINE_STAGE_DRAW_INDIRECT_BIT);
 }

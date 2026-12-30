@@ -195,9 +195,35 @@ MeshStorage::~MeshStorage() {
 
 	skeleton_shader.shader.version_free(skeleton_shader.version);
 
+	if (indirect_identity_remap_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(indirect_identity_remap_buffer);
+	}
 	RD::get_singleton()->free_rid(default_rd_storage_buffer);
 
 	singleton = nullptr;
+}
+
+void MeshStorage::_ensure_indirect_identity_remap_capacity(uint32_t p_min_instances) {
+	const uint32_t target = Math::next_power_of_2(MAX(p_min_instances, 65536u));
+	if (indirect_identity_remap_buffer.is_valid() && indirect_identity_remap_capacity >= target) {
+		return;
+	}
+
+	Vector<uint8_t> identity_bytes;
+	identity_bytes.resize(size_t(target) * sizeof(uint32_t));
+	uint32_t *w = reinterpret_cast<uint32_t *>(identity_bytes.ptrw());
+	for (uint32_t i = 0; i < target; i++) {
+		w[i] = i;
+	}
+
+	RID new_buffer = RD::get_singleton()->vertex_buffer_create(identity_bytes.size(), identity_bytes);
+	ERR_FAIL_COND(new_buffer.is_null());
+
+	if (indirect_identity_remap_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(indirect_identity_remap_buffer);
+	}
+	indirect_identity_remap_buffer = new_buffer;
+	indirect_identity_remap_capacity = target;
 }
 
 bool MeshStorage::free(RID p_rid) {
@@ -1263,7 +1289,7 @@ void MeshStorage::update_mesh_instances() {
 	RD::get_singleton()->compute_list_end();
 }
 
-RD::VertexFormatID MeshStorage::_mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride) {
+RD::VertexFormatID MeshStorage::_mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride, bool p_indirect_remap) {
 	Vector<RD::VertexAttribute> attributes;
 	uint32_t normal_tangent_stride = 0;
 	uint32_t attribute_stride = 0;
@@ -1452,12 +1478,28 @@ RD::VertexFormatID MeshStorage::_mesh_surface_generate_vertex_format(uint64_t p_
 		}
 	}
 
+	if (p_input_mask & (1ULL << ATTRIBUTE_LOCATION_INSTANCE_REMAP)) {
+		RD::VertexAttribute remap_vd;
+		remap_vd.location = ATTRIBUTE_LOCATION_INSTANCE_REMAP;
+		remap_vd.offset = 0;
+		remap_vd.format = RD::DATA_FORMAT_R32_UINT;
+		remap_vd.stride = p_indirect_remap ? sizeof(uint32_t) : 0;
+		remap_vd.frequency = RD::VERTEX_FREQUENCY_INSTANCE;
+		attributes.push_back(remap_vd);
+	}
+
 	return RD::get_singleton()->vertex_format_create(attributes);
 }
 
 void MeshStorage::_mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *mis, uint32_t p_current_buffer, uint32_t p_previous_buffer) {
 	uint32_t position_stride = 0;
-	v.vertex_format = _mesh_surface_generate_vertex_format(s->format, p_input_mask, mis != nullptr, p_input_motion_vectors, p_point_size_emulated, position_stride);
+	v.vertex_format = _mesh_surface_generate_vertex_format(s->format, p_input_mask, mis != nullptr, p_input_motion_vectors, p_point_size_emulated, position_stride, false);
+	if (p_input_mask & (1ULL << ATTRIBUTE_LOCATION_INSTANCE_REMAP)) {
+		uint32_t indirect_position_stride = 0;
+		v.indirect_vertex_format = _mesh_surface_generate_vertex_format(s->format, p_input_mask, mis != nullptr, p_input_motion_vectors, p_point_size_emulated, indirect_position_stride, true);
+	} else {
+		v.indirect_vertex_format = v.vertex_format;
+	}
 
 	Vector<RID> buffers;
 	Vector<uint64_t> offsets;
@@ -1517,6 +1559,18 @@ void MeshStorage::_mesh_surface_generate_version_for_input_mask(Mesh::Surface::V
 		}
 	}
 
+	if (p_input_mask & (1ULL << ATTRIBUTE_LOCATION_INSTANCE_REMAP)) {
+		buffers.push_back(mesh_default_rd_buffers[DEFAULT_RD_BUFFER_BONES]);
+		offsets.push_back(0);
+	}
+
+	DEV_ASSERT(buffers.size() <= 16);
+	v.vertex_buffer_count = MIN(uint32_t(buffers.size()), 16u);
+	for (uint32_t i = 0; i < v.vertex_buffer_count; i++) {
+		v.vertex_buffers[i] = buffers[i];
+		v.vertex_offsets[i] = offsets[i];
+	}
+
 	v.input_mask = p_input_mask;
 	v.current_buffer = p_current_buffer;
 	v.previous_buffer = p_previous_buffer;
@@ -1553,7 +1607,13 @@ void MeshStorage::_multimesh_free_command_buffer(MultiMesh *multimesh) {
 
 void MeshStorage::_multimesh_refresh_indirect_command_buffer(MultiMesh *multimesh) {
 	_multimesh_free_command_buffer(multimesh);
-	if (!multimesh->indirect || multimesh->instances <= 0 || !multimesh->mesh.is_valid()) {
+	if (!multimesh->indirect || multimesh->instances <= 0) {
+		return;
+	}
+
+	_ensure_indirect_identity_remap_capacity(uint32_t(multimesh->instances));
+
+	if (multimesh->external_command_buffer.is_valid() || !multimesh->mesh.is_valid()) {
 		return;
 	}
 
@@ -1563,6 +1623,7 @@ void MeshStorage::_multimesh_refresh_indirect_command_buffer(MultiMesh *multimes
 		return;
 	}
 
+	const uint32_t instance_count = multimesh->visible_instances >= 0 ? uint32_t(multimesh->visible_instances) : uint32_t(multimesh->instances);
 	Vector<uint8_t> command_data;
 	command_data.resize_initialized(sizeof(uint32_t) * INDIRECT_MULTIMESH_COMMAND_STRIDE * mesh->surface_count);
 
@@ -1573,6 +1634,10 @@ void MeshStorage::_multimesh_refresh_indirect_command_buffer(MultiMesh *multimes
 		command_data.set(base + 1, static_cast<uint8_t>(count >> 8));
 		command_data.set(base + 2, static_cast<uint8_t>(count >> 16));
 		command_data.set(base + 3, static_cast<uint8_t>(count >> 24));
+		command_data.set(base + 4, static_cast<uint8_t>(instance_count));
+		command_data.set(base + 5, static_cast<uint8_t>(instance_count >> 8));
+		command_data.set(base + 6, static_cast<uint8_t>(instance_count >> 16));
+		command_data.set(base + 7, static_cast<uint8_t>(instance_count >> 24));
 	}
 
 	multimesh->command_buffer = RD::get_singleton()->storage_buffer_create(
@@ -1596,6 +1661,14 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 		multimesh->uniform_set_3d = RID(); //cleared by dependency
 	}
 	_multimesh_free_command_buffer(multimesh);
+	multimesh->external_command_buffer = RID();
+	multimesh->external_max_draw_count = 1;
+	multimesh->external_command_offset = 0;
+	multimesh->external_command_stride = 0;
+	multimesh->external_count_buffer = RID();
+	multimesh->external_count_offset = 0;
+	multimesh->external_instance_remap_buffer = RID();
+	multimesh->external_instance_remap_offset = 0;
 
 	if (multimesh->data_cache_dirty_regions) {
 		memdelete_arr(multimesh->data_cache_dirty_regions);
@@ -2173,7 +2246,176 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
 RID MeshStorage::_multimesh_get_command_buffer_rd_rid(RID p_multimesh) const {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL_V(multimesh, RID());
-	return multimesh->command_buffer;
+	return multimesh->external_command_buffer.is_valid() ? multimesh->external_command_buffer : multimesh->command_buffer;
+}
+
+Error MeshStorage::_multimesh_set_indirect_command_buffer(RID p_multimesh, RID p_command_buffer, uint32_t p_max_draw_count, uint32_t p_command_offset, uint32_t p_command_stride, RID p_count_buffer, uint32_t p_count_offset) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL_V(multimesh, ERR_INVALID_PARAMETER);
+
+	if (p_command_buffer.is_null()) {
+		ERR_FAIL_COND_V_MSG(p_count_buffer.is_valid() || p_command_offset != 0 || p_command_stride != 0 || p_count_offset != 0, ERR_INVALID_PARAMETER, "Detaching MultiMesh external command_buffer requires empty count_buffer and zero offsets/stride.");
+		const bool was_external = multimesh->external_command_buffer.is_valid();
+		multimesh->external_command_buffer = RID();
+		multimesh->external_max_draw_count = 1;
+		multimesh->external_command_offset = 0;
+		multimesh->external_command_stride = 0;
+		multimesh->external_count_buffer = RID();
+		multimesh->external_count_offset = 0;
+		_multimesh_refresh_indirect_command_buffer(multimesh);
+		if (was_external && !multimesh->indirect) {
+			multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH);
+		} else {
+			multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_VISIBLE_INSTANCES);
+		}
+		return OK;
+	}
+
+	ERR_FAIL_COND_V_MSG(multimesh->instances <= 0, ERR_INVALID_PARAMETER, "MultiMesh must have allocated instances before binding an external command buffer.");
+	ERR_FAIL_COND_V_MSG(p_max_draw_count == 0 || p_max_draw_count > MAX_INDIRECT_MULTI_DRAW_COUNT, ERR_INVALID_PARAMETER, "MultiMesh indirect max_draw_count must be between 1 and 65536.");
+	ERR_FAIL_COND_V_MSG((p_command_offset & 3u) != 0 || (p_command_stride & 3u) != 0 || (p_count_offset & 3u) != 0, ERR_INVALID_PARAMETER, "MultiMesh indirect command/count offsets and stride must be 4-byte aligned.");
+	ERR_FAIL_COND_V_MSG(p_count_buffer.is_null() && p_count_offset != 0, ERR_INVALID_PARAMETER, "MultiMesh indirect count_offset must be 0 when count_buffer is empty.");
+
+	uint32_t cmd_buf_size = 0;
+	bool cmd_buf_indirect = false;
+	ERR_FAIL_COND_V_MSG(!RD::get_singleton()->storage_buffer_get_size_and_indirect(p_command_buffer, cmd_buf_size, cmd_buf_indirect) || !cmd_buf_indirect, ERR_INVALID_PARAMETER, "MultiMesh external command_buffer must be a valid RD storage buffer with STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT.");
+
+	const Mesh *mesh = multimesh->mesh.is_valid() ? mesh_owner.get_or_null(multimesh->mesh) : nullptr;
+	uint32_t surface_count = 1;
+	bool any_indexed = false;
+	if (mesh != nullptr && mesh->surface_count > 0) {
+		surface_count = mesh->surface_count;
+		for (uint32_t i = 0; i < mesh->surface_count; i++) {
+			if (mesh->surfaces[i]->index_count > 0) {
+				any_indexed = true;
+				break;
+			}
+		}
+	}
+
+	const uint32_t min_stride = any_indexed ? 20u : 16u;
+	const uint32_t default_stride = (mesh == nullptr || surface_count > 1 || any_indexed) ? 20u : 16u;
+	const uint32_t effective_stride = p_command_stride == 0 ? default_stride : p_command_stride;
+	ERR_FAIL_COND_V_MSG(effective_stride < min_stride, ERR_INVALID_PARAMETER, "MultiMesh indirect command_stride is smaller than the D3D12 indirect argument structure.");
+
+	const uint64_t required_cmd_bytes = uint64_t(surface_count) * uint64_t(p_max_draw_count) * uint64_t(effective_stride);
+	ERR_FAIL_COND_V_MSG(p_command_offset > cmd_buf_size || required_cmd_bytes > (cmd_buf_size - p_command_offset), ERR_INVALID_PARAMETER, "MultiMesh external command_buffer range exceeds buffer size.");
+
+	if (p_count_buffer.is_valid()) {
+		uint32_t count_buf_size = 0;
+		bool count_buf_indirect = false;
+		ERR_FAIL_COND_V_MSG(!RD::get_singleton()->storage_buffer_get_size_and_indirect(p_count_buffer, count_buf_size, count_buf_indirect) || !count_buf_indirect, ERR_INVALID_PARAMETER, "MultiMesh external count_buffer must be a valid RD storage buffer with STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT.");
+		const uint64_t required_count_bytes = uint64_t(surface_count) * sizeof(uint32_t);
+		ERR_FAIL_COND_V_MSG(p_count_offset > count_buf_size || required_count_bytes > (count_buf_size - p_count_offset), ERR_INVALID_PARAMETER, "MultiMesh external count_buffer range exceeds buffer size.");
+	}
+
+	const bool was_indirect = multimesh->indirect || multimesh->external_command_buffer.is_valid();
+	_multimesh_free_command_buffer(multimesh);
+	multimesh->external_command_buffer = p_command_buffer;
+	multimesh->external_max_draw_count = p_max_draw_count;
+	multimesh->external_command_offset = p_command_offset;
+	multimesh->external_command_stride = p_command_stride;
+	multimesh->external_count_buffer = p_count_buffer;
+	multimesh->external_count_offset = p_count_offset;
+
+	_ensure_indirect_identity_remap_capacity(MAX(uint32_t(MAX(multimesh->instances, 1)), p_max_draw_count));
+	if (!was_indirect) {
+		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH);
+	} else {
+		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_VISIBLE_INSTANCES);
+	}
+	return OK;
+}
+
+Error MeshStorage::_multimesh_set_indirect_instance_remap_buffer(RID p_multimesh, RID p_instance_remap_buffer, uint32_t p_instance_remap_offset) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL_V(multimesh, ERR_INVALID_PARAMETER);
+
+	if (p_instance_remap_buffer.is_null()) {
+		ERR_FAIL_COND_V_MSG(p_instance_remap_offset != 0, ERR_INVALID_PARAMETER, "Detaching MultiMesh instance_remap_buffer requires zero offset.");
+		multimesh->external_instance_remap_buffer = RID();
+		multimesh->external_instance_remap_offset = 0;
+		if (multimesh->instances > 0 && (multimesh->indirect || multimesh->external_command_buffer.is_valid())) {
+			_ensure_indirect_identity_remap_capacity(uint32_t(multimesh->instances));
+		}
+		return OK;
+	}
+
+	ERR_FAIL_COND_V_MSG(multimesh->instances <= 0, ERR_INVALID_PARAMETER, "MultiMesh must have allocated instances before binding an instance remap buffer.");
+	ERR_FAIL_COND_V_MSG((p_instance_remap_offset & 3u) != 0, ERR_INVALID_PARAMETER, "MultiMesh instance_remap_offset must be 4-byte aligned.");
+	uint32_t remap_size = 0;
+	bool remap_indirect = false;
+	ERR_FAIL_COND_V_MSG(!RD::get_singleton()->storage_buffer_get_size_and_indirect(p_instance_remap_buffer, remap_size, remap_indirect), ERR_INVALID_PARAMETER, "MultiMesh instance_remap_buffer must be a valid RD storage buffer.");
+	ERR_FAIL_COND_V_MSG(p_instance_remap_offset > remap_size || sizeof(uint32_t) > (remap_size - p_instance_remap_offset), ERR_INVALID_PARAMETER, "MultiMesh instance_remap_offset exceeds instance_remap_buffer size.");
+
+	multimesh->external_instance_remap_buffer = p_instance_remap_buffer;
+	multimesh->external_instance_remap_offset = p_instance_remap_offset;
+	return OK;
+}
+
+bool MeshStorage::multimesh_get_indirect_draw_parameters(RID p_multimesh, uint32_t p_surface_index, bool p_indexed, MultiMeshIndirectDraw &r_draw) const {
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL_V(multimesh, false);
+	ERR_FAIL_COND_V(!multimesh->indirect && multimesh->external_command_buffer.is_null(), false);
+
+	const Mesh *mesh = multimesh->mesh.is_valid() ? mesh_owner.get_or_null(multimesh->mesh) : nullptr;
+	const uint32_t surface_count = (mesh != nullptr && mesh->surface_count > 0) ? mesh->surface_count : (p_surface_index + 1);
+
+	if (multimesh->external_command_buffer.is_valid()) {
+		uint32_t cmd_buf_size = 0;
+		bool cmd_buf_indirect = false;
+		ERR_FAIL_COND_V_MSG(!RD::get_singleton()->storage_buffer_get_size_and_indirect(multimesh->external_command_buffer, cmd_buf_size, cmd_buf_indirect) || !cmd_buf_indirect, false, "MultiMesh external command_buffer is no longer valid.");
+
+		const uint32_t min_stride = p_indexed ? 20u : 16u;
+		const uint32_t default_stride = (surface_count > 1 || p_indexed) ? 20u : 16u;
+		const uint32_t effective_stride = multimesh->external_command_stride == 0 ? default_stride : multimesh->external_command_stride;
+		ERR_FAIL_COND_V_MSG(effective_stride < min_stride, false, "MultiMesh external command_stride is smaller than surface indirect draw requirement.");
+
+		const uint64_t per_surface_bytes = uint64_t(multimesh->external_max_draw_count) * uint64_t(effective_stride);
+		const uint64_t surface_offset = uint64_t(multimesh->external_command_offset) + uint64_t(p_surface_index) * per_surface_bytes;
+		ERR_FAIL_COND_V_MSG(surface_offset > UINT32_MAX || surface_offset > cmd_buf_size || per_surface_bytes > (cmd_buf_size - surface_offset), false, "MultiMesh external command_buffer surface slice exceeds buffer size.");
+
+		r_draw.command_buffer = multimesh->external_command_buffer;
+		r_draw.command_offset = uint32_t(surface_offset);
+		r_draw.max_draw_count = multimesh->external_max_draw_count;
+		r_draw.command_stride = effective_stride;
+
+		if (multimesh->external_count_buffer.is_valid()) {
+			uint32_t count_buf_size = 0;
+			bool count_buf_indirect = false;
+			ERR_FAIL_COND_V_MSG(!RD::get_singleton()->storage_buffer_get_size_and_indirect(multimesh->external_count_buffer, count_buf_size, count_buf_indirect) || !count_buf_indirect, false, "MultiMesh external count_buffer is no longer valid.");
+			const uint64_t count_offset = uint64_t(multimesh->external_count_offset) + uint64_t(p_surface_index) * sizeof(uint32_t);
+			ERR_FAIL_COND_V_MSG(count_offset > UINT32_MAX || count_offset > count_buf_size || sizeof(uint32_t) > (count_buf_size - count_offset), false, "MultiMesh external count_buffer surface offset exceeds buffer size.");
+			r_draw.count_buffer = multimesh->external_count_buffer;
+			r_draw.count_offset = uint32_t(count_offset);
+		} else {
+			r_draw.count_buffer = RID();
+			r_draw.count_offset = 0;
+		}
+	} else {
+		ERR_FAIL_COND_V(!multimesh->command_buffer.is_valid(), false);
+		r_draw.command_buffer = multimesh->command_buffer;
+		r_draw.command_offset = p_surface_index * sizeof(uint32_t) * INDIRECT_MULTIMESH_COMMAND_STRIDE;
+		r_draw.max_draw_count = 1;
+		r_draw.command_stride = sizeof(uint32_t) * INDIRECT_MULTIMESH_COMMAND_STRIDE;
+		r_draw.count_buffer = RID();
+		r_draw.count_offset = 0;
+	}
+
+	if (multimesh->external_instance_remap_buffer.is_valid()) {
+		uint32_t remap_size = 0;
+		bool remap_indirect = false;
+		ERR_FAIL_COND_V_MSG(!RD::get_singleton()->storage_buffer_get_size_and_indirect(multimesh->external_instance_remap_buffer, remap_size, remap_indirect), false, "MultiMesh external instance_remap_buffer is no longer valid.");
+		ERR_FAIL_COND_V_MSG(multimesh->external_instance_remap_offset > remap_size || sizeof(uint32_t) > (remap_size - multimesh->external_instance_remap_offset), false, "MultiMesh external instance_remap_offset exceeds buffer size.");
+		r_draw.instance_remap_buffer = multimesh->external_instance_remap_buffer;
+		r_draw.instance_remap_offset = multimesh->external_instance_remap_offset;
+	} else {
+		ERR_FAIL_COND_V(!indirect_identity_remap_buffer.is_valid(), false);
+		r_draw.instance_remap_buffer = indirect_identity_remap_buffer;
+		r_draw.instance_remap_offset = 0;
+	}
+
+	return true;
 }
 
 RID MeshStorage::_multimesh_get_buffer_rd_rid(RID p_multimesh) const {

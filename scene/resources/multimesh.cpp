@@ -327,6 +327,14 @@ AABB MultiMesh::get_custom_aabb() const {
 	return custom_aabb;
 }
 
+Error MultiMesh::set_indirect_command_buffer(RID p_command_buffer, uint32_t p_max_draw_count, uint32_t p_command_offset, uint32_t p_command_stride, RID p_count_buffer, uint32_t p_count_offset) {
+	return RenderingServer::get_singleton()->multimesh_set_indirect_command_buffer(multimesh, p_command_buffer, p_max_draw_count, p_command_offset, p_command_stride, p_count_buffer, p_count_offset);
+}
+
+Error MultiMesh::set_indirect_instance_remap_buffer(RID p_instance_remap_buffer, uint32_t p_instance_remap_offset) {
+	return RenderingServer::get_singleton()->multimesh_set_indirect_instance_remap_buffer(multimesh, p_instance_remap_buffer, p_instance_remap_offset);
+}
+
 AABB MultiMesh::get_aabb() const {
 	return RenderingServer::get_singleton()->multimesh_get_aabb(multimesh);
 }
@@ -394,6 +402,8 @@ void MultiMesh::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("get_buffer"), &MultiMesh::get_buffer);
 	ClassDB::bind_method(D_METHOD("set_buffer", "buffer"), &MultiMesh::set_buffer);
+	ClassDB::bind_method(D_METHOD("set_indirect_command_buffer", "command_buffer", "max_draw_count", "command_offset", "command_stride", "count_buffer", "count_offset"), &MultiMesh::set_indirect_command_buffer, DEFVAL(1), DEFVAL(0), DEFVAL(0), DEFVAL(RID()), DEFVAL(0));
+	ClassDB::bind_method(D_METHOD("set_indirect_instance_remap_buffer", "instance_remap_buffer", "instance_remap_offset"), &MultiMesh::set_indirect_instance_remap_buffer, DEFVAL(0));
 
 	ClassDB::bind_method(D_METHOD("set_buffer_interpolated", "buffer_curr", "buffer_prev"), &MultiMesh::set_buffer_interpolated);
 

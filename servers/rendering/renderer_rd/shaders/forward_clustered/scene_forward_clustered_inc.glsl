@@ -146,6 +146,10 @@ bool sc_cluster_has_area_light() {
 	return ((sc_packed_1() >> 5) & 1U) != 0;
 }
 
+bool sc_multimesh_indirect_remap() {
+	return ((sc_packed_1() >> 6) & 1U) != 0;
+}
+
 float sc_luminance_multiplier() {
 	// Not used in clustered renderer but we share some code with the mobile renderer that requires this.
 	return 1.0;
@@ -156,12 +160,12 @@ layout(constant_id = 2) const bool sc_emulate_point_size = false;
 #ifdef POINT_SIZE_USED
 
 #define VERTEX_INDEX (sc_emulate_point_size ? gl_InstanceIndex : gl_VertexIndex)
-#define INSTANCE_INDEX (sc_emulate_point_size ? (gl_VertexIndex / 6) : gl_InstanceIndex)
+#define INSTANCE_INDEX (sc_emulate_point_size ? (gl_VertexIndex / 6) : (sc_multimesh_indirect_remap() ? int(instance_remap_attrib) : gl_InstanceIndex))
 
 #else
 
 #define VERTEX_INDEX gl_VertexIndex
-#define INSTANCE_INDEX gl_InstanceIndex
+#define INSTANCE_INDEX (sc_multimesh_indirect_remap() ? int(instance_remap_attrib) : gl_InstanceIndex)
 
 #endif
 

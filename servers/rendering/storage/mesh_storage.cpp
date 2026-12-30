@@ -76,6 +76,14 @@ void RendererMeshStorage::multimesh_set_mesh(RID p_multimesh, RID p_mesh) {
 	_multimesh_set_mesh(p_multimesh, p_mesh);
 }
 
+Error RendererMeshStorage::multimesh_set_indirect_command_buffer(RID p_multimesh, RID p_command_buffer, uint32_t p_max_draw_count, uint32_t p_command_offset, uint32_t p_command_stride, RID p_count_buffer, uint32_t p_count_offset) {
+	return _multimesh_set_indirect_command_buffer(p_multimesh, p_command_buffer, p_max_draw_count, p_command_offset, p_command_stride, p_count_buffer, p_count_offset);
+}
+
+Error RendererMeshStorage::multimesh_set_indirect_instance_remap_buffer(RID p_multimesh, RID p_instance_remap_buffer, uint32_t p_instance_remap_offset) {
+	return _multimesh_set_indirect_instance_remap_buffer(p_multimesh, p_instance_remap_buffer, p_instance_remap_offset);
+}
+
 void RendererMeshStorage::multimesh_instance_set_transform(RID p_multimesh, int p_index, const Transform3D &p_transform) {
 	MultiMeshInterpolator *mmi = _multimesh_get_interpolator(p_multimesh);
 	if (mmi && mmi->interpolated) {

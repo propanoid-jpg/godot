@@ -114,6 +114,8 @@ static int _get_datatype_alignment(SL::DataType p_type) {
 			return 16;
 		case SL::TYPE_SAMPLEREXT:
 			return 16;
+		case SL::TYPE_STORAGE_BUFFER:
+			return 16;
 		case SL::TYPE_STRUCT:
 			return 0;
 		case SL::TYPE_MAX: {
@@ -525,7 +527,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 			int max_uniforms = 0;
 
 			for (const KeyValue<StringName, SL::ShaderNode::Uniform> &E : pnode->uniforms) {
-				if (SL::is_sampler_type(E.value.type)) {
+				if (SL::is_sampler_type(E.value.type) || SL::is_storage_buffer_type(E.value.type)) {
 					if (E.value.hint == SL::ShaderNode::Uniform::HINT_SCREEN_TEXTURE ||
 							E.value.hint == SL::ShaderNode::Uniform::HINT_NORMAL_ROUGHNESS_TEXTURE ||
 							E.value.hint == SL::ShaderNode::Uniform::HINT_DEPTH_TEXTURE ||
@@ -583,6 +585,43 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 						uniform.hint == SL::ShaderNode::Uniform::HINT_BLIT_SOURCE2 ||
 						uniform.hint == SL::ShaderNode::Uniform::HINT_BLIT_SOURCE3) {
 					continue; // Don't create uniforms in the generated code for these.
+				}
+
+				if (SL::is_storage_buffer_type(uniform.type)) {
+					String id = _mkid(uniform_name);
+					ucode = "layout(set = " + itos(actions.texture_layout_set) + ", binding = " + itos(actions.base_texture_binding_index + uniform.texture_binding) + ", std430) restrict readonly buffer _mm_ssbo_" + id + " {\n\tuint data[];\n} " + id + ";\n";
+					ucode += "int _mm_ssbo_len_" + id + "() { return int(" + id + ".data.length()); }\n";
+					ucode += "uint _mm_ssbo_load_uint_" + id + "(uint _o) { return " + id + ".data[_o]; }\n";
+					ucode += "uvec2 _mm_ssbo_load_uvec2_" + id + "(uint _o) { return uvec2(" + id + ".data[_o], " + id + ".data[_o + 1u]); }\n";
+					ucode += "uvec3 _mm_ssbo_load_uvec3_" + id + "(uint _o) { return uvec3(" + id + ".data[_o], " + id + ".data[_o + 1u], " + id + ".data[_o + 2u]); }\n";
+					ucode += "uvec4 _mm_ssbo_load_uvec4_" + id + "(uint _o) { return uvec4(" + id + ".data[_o], " + id + ".data[_o + 1u], " + id + ".data[_o + 2u], " + id + ".data[_o + 3u]); }\n";
+					ucode += "int _mm_ssbo_load_int_" + id + "(uint _o) { return int(" + id + ".data[_o]); }\n";
+					ucode += "ivec2 _mm_ssbo_load_ivec2_" + id + "(uint _o) { return ivec2(int(" + id + ".data[_o]), int(" + id + ".data[_o + 1u])); }\n";
+					ucode += "ivec3 _mm_ssbo_load_ivec3_" + id + "(uint _o) { return ivec3(int(" + id + ".data[_o]), int(" + id + ".data[_o + 1u]), int(" + id + ".data[_o + 2u])); }\n";
+					ucode += "ivec4 _mm_ssbo_load_ivec4_" + id + "(uint _o) { return ivec4(int(" + id + ".data[_o]), int(" + id + ".data[_o + 1u]), int(" + id + ".data[_o + 2u]), int(" + id + ".data[_o + 3u])); }\n";
+					ucode += "float _mm_ssbo_load_float_" + id + "(uint _o) { return uintBitsToFloat(" + id + ".data[_o]); }\n";
+					ucode += "vec2 _mm_ssbo_load_vec2_" + id + "(uint _o) { return vec2(uintBitsToFloat(" + id + ".data[_o]), uintBitsToFloat(" + id + ".data[_o + 1u])); }\n";
+					ucode += "vec3 _mm_ssbo_load_vec3_" + id + "(uint _o) { return vec3(uintBitsToFloat(" + id + ".data[_o]), uintBitsToFloat(" + id + ".data[_o + 1u]), uintBitsToFloat(" + id + ".data[_o + 2u])); }\n";
+					ucode += "vec4 _mm_ssbo_load_vec4_" + id + "(uint _o) { return vec4(uintBitsToFloat(" + id + ".data[_o]), uintBitsToFloat(" + id + ".data[_o + 1u]), uintBitsToFloat(" + id + ".data[_o + 2u]), uintBitsToFloat(" + id + ".data[_o + 3u])); }\n";
+					ucode += "mat4 _mm_ssbo_load_mat4_" + id + "(uint _o) { return mat4(_mm_ssbo_load_vec4_" + id + "(_o), _mm_ssbo_load_vec4_" + id + "(_o + 4u), _mm_ssbo_load_vec4_" + id + "(_o + 8u), _mm_ssbo_load_vec4_" + id + "(_o + 12u)); }\n";
+
+					for (int j = 0; j < STAGE_MAX; j++) {
+						r_gen_code.stage_globals[j] += ucode;
+					}
+
+					GeneratedCode::Texture texture;
+					texture.name = uniform_name;
+					texture.hint = uniform.hint;
+					texture.type = uniform.type;
+					texture.use_color = false;
+					texture.filter = uniform.filter;
+					texture.repeat = uniform.repeat;
+					texture.global = false;
+					texture.array_size = 0;
+
+					r_gen_code.texture_uniforms.write[uniform.texture_order] = texture;
+					p_actions.uniforms->insert(uniform_name, uniform);
+					continue;
 				}
 
 				if (SL::is_sampler_type(uniform.type)) {
@@ -1201,6 +1240,21 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 						}
 					}
 
+					if (onode->op == SL::OP_CALL && is_internal_func && onode->arguments.size() >= 2 && SL::is_storage_buffer_type(onode->arguments[1]->get_datatype())) {
+						String buf_id = _dump_node_code(onode->arguments[1], p_level, r_gen_code, p_actions, p_default_actions, false);
+						if (vnode->name == "storage_buffer_length" && onode->arguments.size() == 2) {
+							code += "_mm_ssbo_len_" + buf_id + "()";
+							break;
+						}
+						String fn_name = String(vnode->name);
+						if (fn_name.begins_with("storage_buffer_load_") && onode->arguments.size() == 3) {
+							String suffix = fn_name.trim_prefix("storage_buffer_load_");
+							String ofs_code = _dump_node_code(onode->arguments[2], p_level, r_gen_code, p_actions, p_default_actions, false);
+							code += "_mm_ssbo_load_" + suffix + "_" + buf_id + "(uint(" + ofs_code + "))";
+							break;
+						}
+					}
+
 					bool is_texture_func = false;
 					bool is_screen_texture = false;
 					bool is_radiance_texture = false;
@@ -1426,9 +1480,15 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				} break;
 				case SL::OP_INDEX: {
 					code += _dump_node_code(onode->arguments[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
-					code += "[";
-					code += _dump_node_code(onode->arguments[1], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
-					code += "]";
+					if (SL::is_storage_buffer_type(onode->arguments[0]->get_datatype())) {
+						code += ".data[uint(";
+						code += _dump_node_code(onode->arguments[1], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
+						code += ")]";
+					} else {
+						code += "[";
+						code += _dump_node_code(onode->arguments[1], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
+						code += "]";
+					}
 
 				} break;
 				case SL::OP_SELECT_IF: {

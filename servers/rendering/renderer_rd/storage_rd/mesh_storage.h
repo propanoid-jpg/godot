@@ -60,13 +60,28 @@ public:
 	};
 
 	enum IndirectMultiMesh : uint32_t {
-		INDIRECT_MULTIMESH_COMMAND_STRIDE = 5
+		INDIRECT_MULTIMESH_COMMAND_STRIDE = 5,
+		MAX_INDIRECT_MULTI_DRAW_COUNT = 65536
+	};
+
+	struct MultiMeshIndirectDraw {
+		RID command_buffer;
+		uint32_t command_offset = 0;
+		uint32_t max_draw_count = 1;
+		uint32_t command_stride = 0;
+		RID count_buffer;
+		uint32_t count_offset = 0;
+		RID instance_remap_buffer;
+		uint32_t instance_remap_offset = 0;
 	};
 
 private:
 	static MeshStorage *singleton;
 
 	RID default_rd_storage_buffer;
+	RID indirect_identity_remap_buffer;
+	uint32_t indirect_identity_remap_capacity = 0;
+	void _ensure_indirect_identity_remap_capacity(uint32_t p_min_instances);
 
 	/* Mesh */
 
@@ -103,7 +118,11 @@ private:
 				bool input_motion_vectors = false;
 				bool point_size_emulated = false;
 				RD::VertexFormatID vertex_format = 0;
+				RD::VertexFormatID indirect_vertex_format = 0;
 				RID vertex_array;
+				uint32_t vertex_buffer_count = 0;
+				RID vertex_buffers[16];
+				uint64_t vertex_offsets[16] = {};
 			};
 
 			SpinLock version_lock; //needed to access versions
@@ -210,7 +229,7 @@ private:
 				weight_update_list(this), array_update_list(this) {}
 	};
 
-	RD::VertexFormatID _mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride);
+	RD::VertexFormatID _mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride, bool p_indirect_remap = false);
 	void _mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *mis = nullptr, uint32_t p_current_buffer = 0, uint32_t p_previous_buffer = 0);
 	void _mesh_surface_clear(Mesh *p_mesh, int p_surface);
 
@@ -256,6 +275,14 @@ private:
 		RID uniform_set_3d;
 		RID uniform_set_2d;
 		RID command_buffer; //used if indirect setting is used
+		RID external_command_buffer;
+		uint32_t external_max_draw_count = 1;
+		uint32_t external_command_offset = 0;
+		uint32_t external_command_stride = 0;
+		RID external_count_buffer;
+		uint32_t external_count_offset = 0;
+		RID external_instance_remap_buffer;
+		uint32_t external_instance_remap_offset = 0;
 
 		bool dirty = false;
 		MultiMesh *dirty_list = nullptr;
@@ -353,7 +380,8 @@ private:
 	enum AttributeLocation {
 		ATTRIBUTE_LOCATION_PREV_VERTEX = 12,
 		ATTRIBUTE_LOCATION_PREV_NORMAL = 13,
-		ATTRIBUTE_LOCATION_PREV_TANGENT = 14
+		ATTRIBUTE_LOCATION_PREV_TANGENT = 14,
+		ATTRIBUTE_LOCATION_INSTANCE_REMAP = 15
 	};
 
 public:
@@ -532,11 +560,49 @@ public:
 		uint32_t version = s->version_count;
 		s->version_count++;
 		s->versions = (Mesh::Surface::Version *)memrealloc(s->versions, sizeof(Mesh::Surface::Version) * s->version_count);
+		s->versions[version] = Mesh::Surface::Version();
 
 		_mesh_surface_generate_version_for_input_mask(s->versions[version], s, p_input_mask, p_input_motion_vectors, p_point_size_emulated);
 
 		r_vertex_format = s->versions[version].vertex_format;
 		r_vertex_array_rd = s->versions[version].vertex_array;
+
+		s->version_lock.unlock();
+	}
+
+	_FORCE_INLINE_ void mesh_surface_get_indirect_vertex_buffers_and_format(void *p_surface, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, RID p_remap_buffer, uint64_t p_remap_offset, RID *r_buffers, uint64_t *r_offsets, uint32_t &r_buffer_count, RD::VertexFormatID &r_vertex_format, uint32_t &r_vertex_count) {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+
+		s->version_lock.lock();
+
+		Mesh::Surface::Version *matched = nullptr;
+		for (uint32_t i = 0; i < s->version_count; i++) {
+			if (s->versions[i].input_mask == p_input_mask && s->versions[i].input_motion_vectors == p_input_motion_vectors && s->versions[i].point_size_emulated == p_point_size_emulated) {
+				matched = &s->versions[i];
+				break;
+			}
+		}
+
+		if (matched == nullptr) {
+			uint32_t version = s->version_count;
+			s->version_count++;
+			s->versions = (Mesh::Surface::Version *)memrealloc(s->versions, sizeof(Mesh::Surface::Version) * s->version_count);
+			s->versions[version] = Mesh::Surface::Version();
+			_mesh_surface_generate_version_for_input_mask(s->versions[version], s, p_input_mask, p_input_motion_vectors, p_point_size_emulated);
+			matched = &s->versions[version];
+		}
+
+		r_vertex_format = matched->indirect_vertex_format != 0 ? matched->indirect_vertex_format : matched->vertex_format;
+		r_buffer_count = matched->vertex_buffer_count;
+		for (uint32_t i = 0; i < r_buffer_count; i++) {
+			r_buffers[i] = matched->vertex_buffers[i];
+			r_offsets[i] = matched->vertex_offsets[i];
+		}
+		if ((p_input_mask & (1ULL << ATTRIBUTE_LOCATION_INSTANCE_REMAP)) && r_buffer_count > 0) {
+			r_buffers[r_buffer_count - 1] = p_remap_buffer;
+			r_offsets[r_buffer_count - 1] = p_remap_offset;
+		}
+		r_vertex_count = p_point_size_emulated ? 0 : s->vertex_count;
 
 		s->version_lock.unlock();
 	}
@@ -579,6 +645,7 @@ public:
 		uint32_t version = mis->version_count;
 		mis->version_count++;
 		mis->versions = (Mesh::Surface::Version *)memrealloc(mis->versions, sizeof(Mesh::Surface::Version) * mis->version_count);
+		mis->versions[version] = Mesh::Surface::Version();
 
 		_mesh_surface_generate_version_for_input_mask(mis->versions[version], s, p_input_mask, p_input_motion_vectors, p_point_size_emulated, mis, current_buffer, previous_buffer);
 
@@ -632,10 +699,10 @@ public:
 		return s->particles_render_index;
 	}
 
-	_FORCE_INLINE_ RD::VertexFormatID mesh_surface_get_vertex_format(void *p_surface, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated) {
+	_FORCE_INLINE_ RD::VertexFormatID mesh_surface_get_vertex_format(void *p_surface, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, bool p_indirect_remap = false) {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		uint32_t position_stride = 0;
-		return _mesh_surface_generate_vertex_format(s->format, p_input_mask, p_instanced_surface, p_input_motion_vectors, p_point_size_emulated, position_stride);
+		return _mesh_surface_generate_vertex_format(s->format, p_input_mask, p_instanced_surface, p_input_motion_vectors, p_point_size_emulated, position_stride, p_indirect_remap);
 	}
 
 	Dependency *mesh_get_dependency(RID p_mesh) const;
@@ -680,6 +747,10 @@ public:
 	virtual RID _multimesh_get_command_buffer_rd_rid(RID p_multimesh) const override;
 	virtual RID _multimesh_get_buffer_rd_rid(RID p_multimesh) const override;
 	virtual Vector<float> _multimesh_get_buffer(RID p_multimesh) const override;
+	virtual Error _multimesh_set_indirect_command_buffer(RID p_multimesh, RID p_command_buffer, uint32_t p_max_draw_count = 1, uint32_t p_command_offset = 0, uint32_t p_command_stride = 0, RID p_count_buffer = RID(), uint32_t p_count_offset = 0) override;
+	virtual Error _multimesh_set_indirect_instance_remap_buffer(RID p_multimesh, RID p_instance_remap_buffer, uint32_t p_instance_remap_offset = 0) override;
+
+	bool multimesh_get_indirect_draw_parameters(RID p_multimesh, uint32_t p_surface_index, bool p_indexed, MultiMeshIndirectDraw &r_draw) const;
 
 	virtual void _multimesh_set_visible_instances(RID p_multimesh, int p_visible) override;
 	virtual int _multimesh_get_visible_instances(RID p_multimesh) const override;
@@ -699,7 +770,7 @@ public:
 	_FORCE_INLINE_ bool multimesh_uses_indirect(RID p_multimesh) const {
 		MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 		ERR_FAIL_NULL_V(multimesh, false);
-		return multimesh->indirect;
+		return multimesh->indirect || multimesh->external_command_buffer.is_valid();
 	}
 
 	_FORCE_INLINE_ RSE::MultimeshTransformFormat multimesh_get_transform_format(RID p_multimesh) const {
@@ -723,6 +794,9 @@ public:
 	_FORCE_INLINE_ uint32_t multimesh_get_instances_to_draw(RID p_multimesh) const {
 		MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 		ERR_FAIL_NULL_V(multimesh, 0);
+		if (multimesh->indirect && multimesh->external_command_buffer.is_valid()) {
+			return multimesh->instances;
+		}
 		if (multimesh->visible_instances >= 0) {
 			return multimesh->visible_instances;
 		}

@@ -179,7 +179,11 @@ class RenderingDeviceDriverD3D12 : public RenderingDeviceDriver {
 		Microsoft::WRL::ComPtr<ID3D12CommandSignature> draw;
 		Microsoft::WRL::ComPtr<ID3D12CommandSignature> draw_indexed;
 		Microsoft::WRL::ComPtr<ID3D12CommandSignature> dispatch;
+		BinaryMutex custom_mutex;
+		HashMap<uint64_t, Microsoft::WRL::ComPtr<ID3D12CommandSignature>> custom_by_stride;
 	} indirect_cmd_signatures;
+
+	ID3D12CommandSignature *_get_indirect_command_signature(bool p_indexed, uint32_t p_stride);
 
 	static void STDMETHODCALLTYPE _debug_message_func(D3D12_MESSAGE_CATEGORY p_category, D3D12_MESSAGE_SEVERITY p_severity, D3D12_MESSAGE_ID p_id, LPCSTR p_description, void *p_context);
 	void _set_object_name(ID3D12Object *p_object, String p_object_name);

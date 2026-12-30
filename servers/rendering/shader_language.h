@@ -91,6 +91,7 @@ public:
 		TK_TYPE_SAMPLERCUBE,
 		TK_TYPE_SAMPLERCUBEARRAY,
 		TK_TYPE_SAMPLEREXT,
+		TK_TYPE_STORAGE_BUFFER,
 		TK_INTERPOLATION_FLAT,
 		TK_INTERPOLATION_SMOOTH,
 		TK_CONST,
@@ -158,6 +159,7 @@ public:
 		TK_UNIFORM_GROUP,
 		TK_INSTANCE,
 		TK_GLOBAL,
+		TK_READONLY,
 		TK_VARYING,
 		TK_ARG_IN,
 		TK_ARG_OUT,
@@ -242,6 +244,7 @@ public:
 		TYPE_SAMPLERCUBE,
 		TYPE_SAMPLERCUBEARRAY,
 		TYPE_SAMPLEREXT,
+		TYPE_STORAGE_BUFFER,
 		TYPE_STRUCT,
 		TYPE_MAX
 	};
@@ -856,6 +859,7 @@ public:
 	static bool is_scalar_type(DataType p_type);
 	static bool is_float_type(DataType p_type);
 	static bool is_sampler_type(DataType p_type);
+	static bool is_storage_buffer_type(DataType p_type);
 	static bool is_hint_color(ShaderNode::Uniform::Hint p_hint);
 	static Variant constant_value_to_variant(const Vector<Scalar> &p_value, DataType p_type, int p_array_size, ShaderLanguage::ShaderNode::Uniform::Hint p_hint = ShaderLanguage::ShaderNode::Uniform::HINT_NONE);
 	static Variant get_default_datatype_value(DataType p_type, int p_array_size, ShaderLanguage::ShaderNode::Uniform::Hint p_hint);

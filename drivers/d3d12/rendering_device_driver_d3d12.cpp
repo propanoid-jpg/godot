@@ -2273,13 +2273,41 @@ void RenderingDeviceDriverD3D12::command_pipeline_barrier(CommandBufferID p_cmd_
 		VectorView<RDD::BufferBarrier> p_buffer_barriers,
 		VectorView<RDD::TextureBarrier> p_texture_barriers,
 		VectorView<AccelerationStructureBarrier> p_acceleration_structure_barriers) {
-	if (!barrier_capabilities.enhanced_barriers_supported) {
-		// Enhanced barriers are a requirement for this function.
+	if (p_memory_barriers.size() == 0 && p_buffer_barriers.size() == 0 && p_texture_barriers.size() == 0) {
+		// At least one barrier must be present in the arguments.
 		return;
 	}
 
-	if (p_memory_barriers.size() == 0 && p_buffer_barriers.size() == 0 && p_texture_barriers.size() == 0) {
-		// At least one barrier must be present in the arguments.
+	if (!barrier_capabilities.enhanced_barriers_supported) {
+		// Legacy D3D12 UAV ordering fallback when Enhanced Barriers are unavailable.
+		thread_local LocalVector<D3D12_RESOURCE_BARRIER> legacy_uav_barriers;
+		legacy_uav_barriers.clear();
+		for (uint32_t i = 0; i < p_memory_barriers.size(); i++) {
+			if (p_memory_barriers[i].src_access.has_flag(RDD::BARRIER_ACCESS_SHADER_WRITE_BIT)) {
+				legacy_uav_barriers.push_back(CD3DX12_RESOURCE_BARRIER::UAV(nullptr));
+				break;
+			}
+		}
+		for (uint32_t i = 0; i < p_buffer_barriers.size(); i++) {
+			if (p_buffer_barriers[i].src_access.has_flag(RDD::BARRIER_ACCESS_SHADER_WRITE_BIT)) {
+				const BufferInfo *buffer_info = (const BufferInfo *)(p_buffer_barriers[i].buffer.id);
+				legacy_uav_barriers.push_back(CD3DX12_RESOURCE_BARRIER::UAV(buffer_info->resource));
+			}
+		}
+		for (uint32_t i = 0; i < p_texture_barriers.size(); i++) {
+			if (p_texture_barriers[i].src_access.has_flag(RDD::BARRIER_ACCESS_SHADER_WRITE_BIT)) {
+				const TextureInfo *texture_info = (const TextureInfo *)(p_texture_barriers[i].texture.id);
+				if (texture_info->main_texture) {
+					texture_info = texture_info->main_texture;
+				}
+				legacy_uav_barriers.push_back(CD3DX12_RESOURCE_BARRIER::UAV(texture_info->resource));
+			}
+		}
+		if (!legacy_uav_barriers.is_empty()) {
+			CommandBufferInfo *cmd_buf_info = (CommandBufferInfo *)(p_cmd_buffer.id);
+			_resource_transitions_flush(cmd_buf_info);
+			cmd_buf_info->cmd_list->ResourceBarrier(legacy_uav_barriers.size(), legacy_uav_barriers.ptr());
+		}
 		return;
 	}
 
@@ -2318,14 +2346,16 @@ void RenderingDeviceDriverD3D12::command_pipeline_barrier(CommandBufferID p_cmd_
 		if (texture_info->main_texture) {
 			texture_info = texture_info->main_texture;
 		}
-		// Textures created for simultaneous access do not need explicit transitions.
-		if (texture_info->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) {
+		// Textures created for simultaneous access do not need explicit layout transitions,
+		// except in-place UAV ordering barriers which remain in COMMON layout.
+		const bool simultaneous_access = (texture_info->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) != 0;
+		if (simultaneous_access && !(texture_barrier_rd.prev_layout == RDD::TEXTURE_LAYOUT_STORAGE_OPTIMAL && texture_barrier_rd.next_layout == RDD::TEXTURE_LAYOUT_STORAGE_OPTIMAL && texture_barrier_rd.src_access.has_flag(RDD::BARRIER_ACCESS_SHADER_WRITE_BIT))) {
 			continue;
 		}
 		_rd_stages_and_access_to_d3d12(p_src_stages, texture_barrier_rd.prev_layout, texture_barrier_rd.src_access, texture_barrier_d3d12.SyncBefore, texture_barrier_d3d12.AccessBefore);
 		_rd_stages_and_access_to_d3d12(p_dst_stages, texture_barrier_rd.next_layout, texture_barrier_rd.dst_access, texture_barrier_d3d12.SyncAfter, texture_barrier_d3d12.AccessAfter);
-		texture_barrier_d3d12.LayoutBefore = _rd_texture_layout_to_d3d12_barrier_layout(texture_barrier_rd.prev_layout);
-		texture_barrier_d3d12.LayoutAfter = _rd_texture_layout_to_d3d12_barrier_layout(texture_barrier_rd.next_layout);
+		texture_barrier_d3d12.LayoutBefore = simultaneous_access ? D3D12_BARRIER_LAYOUT_COMMON : _rd_texture_layout_to_d3d12_barrier_layout(texture_barrier_rd.prev_layout);
+		texture_barrier_d3d12.LayoutAfter = simultaneous_access ? D3D12_BARRIER_LAYOUT_COMMON : _rd_texture_layout_to_d3d12_barrier_layout(texture_barrier_rd.next_layout);
 		texture_barrier_d3d12.pResource = texture_info->resource;
 		if (texture_barrier_rd.subresources.mipmap_count == texture_info->mipmaps && texture_barrier_rd.subresources.layer_count == texture_info->layers) {
 			// So, all resources. Then, let's be explicit about it so D3D12 doesn't think
@@ -4889,55 +4919,123 @@ void RenderingDeviceDriverD3D12::command_render_draw_indexed(CommandBufferID p_c
 }
 
 void RenderingDeviceDriverD3D12::command_render_draw_indexed_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
+	if (p_draw_count == 0) {
+		return;
+	}
 	CommandBufferInfo *cmd_buf_info = (CommandBufferInfo *)p_cmd_buffer.id;
-	_bind_vertex_buffers(cmd_buf_info);
 	BufferInfo *indirect_buf_info = (BufferInfo *)p_indirect_buffer.id;
+	ERR_FAIL_NULL(cmd_buf_info);
+	ERR_FAIL_NULL(indirect_buf_info);
+
+	const uint32_t min_stride = sizeof(D3D12_DRAW_INDEXED_ARGUMENTS);
+	const uint32_t effective_stride = p_stride == 0 ? min_stride : p_stride;
+	ERR_FAIL_COND_MSG((p_offset & 3u) != 0, "D3D12 ExecuteIndirect offset must be 4-byte aligned.");
+	ERR_FAIL_COND_MSG(effective_stride < min_stride || (effective_stride & 3u) != 0, "D3D12 ExecuteIndirect indexed stride must be 4-byte aligned and at least 20 bytes.");
+	const uint64_t required_bytes = uint64_t(p_draw_count) * uint64_t(effective_stride);
+	ERR_FAIL_COND_MSG(p_offset > indirect_buf_info->size || required_bytes > (indirect_buf_info->size - p_offset), "D3D12 ExecuteIndirect indexed draw range exceeds indirect buffer size.");
+
+	ID3D12CommandSignature *cmd_sig = _get_indirect_command_signature(true, effective_stride);
+	ERR_FAIL_NULL(cmd_sig);
+
+	_bind_vertex_buffers(cmd_buf_info);
 	if (!barrier_capabilities.enhanced_barriers_supported) {
 		_resource_transition_batch(cmd_buf_info, indirect_buf_info, 0, 1, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
 		_resource_transitions_flush(cmd_buf_info);
 	}
 
-	cmd_buf_info->cmd_list->ExecuteIndirect(indirect_cmd_signatures.draw_indexed.Get(), p_draw_count, indirect_buf_info->resource, p_offset, nullptr, 0);
+	cmd_buf_info->cmd_list->ExecuteIndirect(cmd_sig, p_draw_count, indirect_buf_info->resource, p_offset, nullptr, 0);
 }
 
 void RenderingDeviceDriverD3D12::command_render_draw_indexed_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
+	if (p_max_draw_count == 0) {
+		return;
+	}
 	CommandBufferInfo *cmd_buf_info = (CommandBufferInfo *)p_cmd_buffer.id;
-	_bind_vertex_buffers(cmd_buf_info);
 	BufferInfo *indirect_buf_info = (BufferInfo *)p_indirect_buffer.id;
 	BufferInfo *count_buf_info = (BufferInfo *)p_count_buffer.id;
+	ERR_FAIL_NULL(cmd_buf_info);
+	ERR_FAIL_NULL(indirect_buf_info);
+	ERR_FAIL_NULL(count_buf_info);
+
+	const uint32_t min_stride = sizeof(D3D12_DRAW_INDEXED_ARGUMENTS);
+	const uint32_t effective_stride = p_stride == 0 ? min_stride : p_stride;
+	ERR_FAIL_COND_MSG((p_offset & 3u) != 0 || (p_count_buffer_offset & 3u) != 0, "D3D12 ExecuteIndirect command and count offsets must be 4-byte aligned.");
+	ERR_FAIL_COND_MSG(effective_stride < min_stride || (effective_stride & 3u) != 0, "D3D12 ExecuteIndirect indexed stride must be 4-byte aligned and at least 20 bytes.");
+	const uint64_t required_bytes = uint64_t(p_max_draw_count) * uint64_t(effective_stride);
+	ERR_FAIL_COND_MSG(p_offset > indirect_buf_info->size || required_bytes > (indirect_buf_info->size - p_offset), "D3D12 ExecuteIndirect indexed draw range exceeds indirect buffer size.");
+	ERR_FAIL_COND_MSG(p_count_buffer_offset > count_buf_info->size || sizeof(uint32_t) > (count_buf_info->size - p_count_buffer_offset), "D3D12 ExecuteIndirect count offset exceeds count buffer size.");
+
+	ID3D12CommandSignature *cmd_sig = _get_indirect_command_signature(true, effective_stride);
+	ERR_FAIL_NULL(cmd_sig);
+
+	_bind_vertex_buffers(cmd_buf_info);
 	if (!barrier_capabilities.enhanced_barriers_supported) {
 		_resource_transition_batch(cmd_buf_info, indirect_buf_info, 0, 1, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
 		_resource_transition_batch(cmd_buf_info, count_buf_info, 0, 1, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
 		_resource_transitions_flush(cmd_buf_info);
 	}
 
-	cmd_buf_info->cmd_list->ExecuteIndirect(indirect_cmd_signatures.draw_indexed.Get(), p_max_draw_count, indirect_buf_info->resource, p_offset, count_buf_info->resource, p_count_buffer_offset);
+	cmd_buf_info->cmd_list->ExecuteIndirect(cmd_sig, p_max_draw_count, indirect_buf_info->resource, p_offset, count_buf_info->resource, p_count_buffer_offset);
 }
 
 void RenderingDeviceDriverD3D12::command_render_draw_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
+	if (p_draw_count == 0) {
+		return;
+	}
 	CommandBufferInfo *cmd_buf_info = (CommandBufferInfo *)p_cmd_buffer.id;
-	_bind_vertex_buffers(cmd_buf_info);
 	BufferInfo *indirect_buf_info = (BufferInfo *)p_indirect_buffer.id;
+	ERR_FAIL_NULL(cmd_buf_info);
+	ERR_FAIL_NULL(indirect_buf_info);
+
+	const uint32_t min_stride = sizeof(D3D12_DRAW_ARGUMENTS);
+	const uint32_t effective_stride = p_stride == 0 ? min_stride : p_stride;
+	ERR_FAIL_COND_MSG((p_offset & 3u) != 0, "D3D12 ExecuteIndirect offset must be 4-byte aligned.");
+	ERR_FAIL_COND_MSG(effective_stride < min_stride || (effective_stride & 3u) != 0, "D3D12 ExecuteIndirect non-indexed stride must be 4-byte aligned and at least 16 bytes.");
+	const uint64_t required_bytes = uint64_t(p_draw_count) * uint64_t(effective_stride);
+	ERR_FAIL_COND_MSG(p_offset > indirect_buf_info->size || required_bytes > (indirect_buf_info->size - p_offset), "D3D12 ExecuteIndirect non-indexed draw range exceeds indirect buffer size.");
+
+	ID3D12CommandSignature *cmd_sig = _get_indirect_command_signature(false, effective_stride);
+	ERR_FAIL_NULL(cmd_sig);
+
+	_bind_vertex_buffers(cmd_buf_info);
 	if (!barrier_capabilities.enhanced_barriers_supported) {
 		_resource_transition_batch(cmd_buf_info, indirect_buf_info, 0, 1, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
 		_resource_transitions_flush(cmd_buf_info);
 	}
 
-	cmd_buf_info->cmd_list->ExecuteIndirect(indirect_cmd_signatures.draw.Get(), p_draw_count, indirect_buf_info->resource, p_offset, nullptr, 0);
+	cmd_buf_info->cmd_list->ExecuteIndirect(cmd_sig, p_draw_count, indirect_buf_info->resource, p_offset, nullptr, 0);
 }
 
 void RenderingDeviceDriverD3D12::command_render_draw_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
+	if (p_max_draw_count == 0) {
+		return;
+	}
 	CommandBufferInfo *cmd_buf_info = (CommandBufferInfo *)p_cmd_buffer.id;
-	_bind_vertex_buffers(cmd_buf_info);
 	BufferInfo *indirect_buf_info = (BufferInfo *)p_indirect_buffer.id;
 	BufferInfo *count_buf_info = (BufferInfo *)p_count_buffer.id;
+	ERR_FAIL_NULL(cmd_buf_info);
+	ERR_FAIL_NULL(indirect_buf_info);
+	ERR_FAIL_NULL(count_buf_info);
+
+	const uint32_t min_stride = sizeof(D3D12_DRAW_ARGUMENTS);
+	const uint32_t effective_stride = p_stride == 0 ? min_stride : p_stride;
+	ERR_FAIL_COND_MSG((p_offset & 3u) != 0 || (p_count_buffer_offset & 3u) != 0, "D3D12 ExecuteIndirect command and count offsets must be 4-byte aligned.");
+	ERR_FAIL_COND_MSG(effective_stride < min_stride || (effective_stride & 3u) != 0, "D3D12 ExecuteIndirect non-indexed stride must be 4-byte aligned and at least 16 bytes.");
+	const uint64_t required_bytes = uint64_t(p_max_draw_count) * uint64_t(effective_stride);
+	ERR_FAIL_COND_MSG(p_offset > indirect_buf_info->size || required_bytes > (indirect_buf_info->size - p_offset), "D3D12 ExecuteIndirect non-indexed draw range exceeds indirect buffer size.");
+	ERR_FAIL_COND_MSG(p_count_buffer_offset > count_buf_info->size || sizeof(uint32_t) > (count_buf_info->size - p_count_buffer_offset), "D3D12 ExecuteIndirect count offset exceeds count buffer size.");
+
+	ID3D12CommandSignature *cmd_sig = _get_indirect_command_signature(false, effective_stride);
+	ERR_FAIL_NULL(cmd_sig);
+
+	_bind_vertex_buffers(cmd_buf_info);
 	if (!barrier_capabilities.enhanced_barriers_supported) {
 		_resource_transition_batch(cmd_buf_info, indirect_buf_info, 0, 1, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
 		_resource_transition_batch(cmd_buf_info, count_buf_info, 0, 1, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
 		_resource_transitions_flush(cmd_buf_info);
 	}
 
-	cmd_buf_info->cmd_list->ExecuteIndirect(indirect_cmd_signatures.draw.Get(), p_max_draw_count, indirect_buf_info->resource, p_offset, count_buf_info->resource, p_count_buffer_offset);
+	cmd_buf_info->cmd_list->ExecuteIndirect(cmd_sig, p_max_draw_count, indirect_buf_info->resource, p_offset, count_buf_info->resource, p_count_buffer_offset);
 }
 
 void RenderingDeviceDriverD3D12::command_render_bind_vertex_buffers(CommandBufferID p_cmd_buffer, uint32_t p_binding_count, const BufferID *p_buffers, const uint64_t *p_offsets, uint64_t p_dynamic_offsets) {
@@ -6365,6 +6463,33 @@ Error RenderingDeviceDriverD3D12::_initialize_frames(uint32_t p_frame_count) {
 	frames.resize(p_frame_count);
 
 	return OK;
+}
+
+ID3D12CommandSignature *RenderingDeviceDriverD3D12::_get_indirect_command_signature(bool p_indexed, uint32_t p_stride) {
+	const uint32_t min_stride = p_indexed ? sizeof(D3D12_DRAW_INDEXED_ARGUMENTS) : sizeof(D3D12_DRAW_ARGUMENTS);
+	const uint32_t effective_stride = p_stride == 0 ? min_stride : p_stride;
+	ERR_FAIL_COND_V_MSG(effective_stride < min_stride || (effective_stride & 3u) != 0, nullptr, "Invalid D3D12 ExecuteIndirect stride (" + itos(effective_stride) + ").");
+
+	if (effective_stride == min_stride) {
+		return p_indexed ? indirect_cmd_signatures.draw_indexed.Get() : indirect_cmd_signatures.draw.Get();
+	}
+
+	const uint64_t key = (uint64_t(effective_stride) << 1) | uint64_t(p_indexed ? 1 : 0);
+	MutexLock lock(indirect_cmd_signatures.custom_mutex);
+	HashMap<uint64_t, ComPtr<ID3D12CommandSignature>>::Iterator it = indirect_cmd_signatures.custom_by_stride.find(key);
+	if (it != indirect_cmd_signatures.custom_by_stride.end()) {
+		return it->value.Get();
+	}
+
+	ComPtr<ID3D12CommandSignature> cmd_sig;
+	Error err = create_command_signature(
+			device.Get(),
+			p_indexed ? D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED : D3D12_INDIRECT_ARGUMENT_TYPE_DRAW,
+			effective_stride,
+			&cmd_sig);
+	ERR_FAIL_COND_V(err != OK, nullptr);
+	it = indirect_cmd_signatures.custom_by_stride.insert(key, cmd_sig);
+	return it->value.Get();
 }
 
 Error RenderingDeviceDriverD3D12::_initialize_command_signatures() {

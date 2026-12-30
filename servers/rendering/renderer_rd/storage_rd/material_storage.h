@@ -195,6 +195,7 @@ private:
 
 	RID quad_index_buffer;
 	RID quad_index_array;
+	RID default_rd_storage_buffer;
 
 	/* GLOBAL SHADER UNIFORM API */
 

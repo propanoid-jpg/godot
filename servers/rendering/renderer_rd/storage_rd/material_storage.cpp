@@ -888,6 +888,29 @@ void MaterialStorage::MaterialData::update_textures(const HashMap<StringName, Va
 			continue;
 		}
 
+		if (ShaderLanguage::is_storage_buffer_type(p_texture_uniforms[i].type)) {
+			RID rd_buffer;
+			HashMap<StringName, Variant>::ConstIterator V = p_parameters.find(uniform_name);
+			if (V) {
+				if (V->value.get_type() == Variant::RID) {
+					rd_buffer = V->value;
+				} else if (V->value.get_type() != Variant::NIL) {
+					WARN_PRINT_ONCE("Shader storage_buffer parameter '" + String(uniform_name) + "' expects a RenderingDevice storage buffer RID.");
+				}
+			}
+			if (rd_buffer.is_null()) {
+				HashMap<StringName, HashMap<int, RID>>::ConstIterator W = p_default_textures.find(uniform_name);
+				if (W && W->value.has(0)) {
+					rd_buffer = W->value[0];
+				}
+			}
+			if (rd_buffer.is_null() || !RD::get_singleton()->storage_buffer_is_valid(rd_buffer)) {
+				rd_buffer = material_storage->default_rd_storage_buffer;
+			}
+			p_textures[k++] = rd_buffer;
+			continue;
+		}
+
 		if (p_texture_uniforms[i].global) {
 			uses_global_textures = true;
 
@@ -1138,6 +1161,10 @@ RID MaterialStorage::MaterialData::get_default_texture_id(ShaderLanguage::DataTy
 			}
 		} break;
 
+		case ShaderLanguage::TYPE_STORAGE_BUFFER: {
+			rd_texture = MaterialStorage::get_singleton()->default_rd_storage_buffer;
+		} break;
+
 		default: {
 		}
 	}
@@ -1228,7 +1255,7 @@ bool MaterialStorage::MaterialData::update_parameters_uniform_set(const HashMap<
 			const int array_size = p_texture_uniforms[i].array_size;
 
 			RD::Uniform u;
-			u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+			u.uniform_type = ShaderLanguage::is_storage_buffer_type(p_texture_uniforms[i].type) ? RD::UNIFORM_TYPE_STORAGE_BUFFER : RD::UNIFORM_TYPE_TEXTURE;
 			u.binding = 1 + k;
 			if (array_size > 0) {
 				for (int j = 0; j < array_size; j++) {
@@ -1490,6 +1517,11 @@ MaterialStorage::MaterialStorage() {
 		quad_index_buffer = RD::get_singleton()->index_buffer_create(6, RenderingDevice::INDEX_BUFFER_FORMAT_UINT16, pv);
 		quad_index_array = RD::get_singleton()->index_array_create(quad_index_buffer, 0, 6);
 	}
+	{
+		Vector<uint8_t> zero_bytes;
+		zero_bytes.resize_initialized(64);
+		default_rd_storage_buffer = RD::get_singleton()->storage_buffer_create(64, zero_bytes);
+	}
 
 	// Shaders
 	for (int i = 0; i < SHADER_TYPE_MAX; i++) {
@@ -1515,6 +1547,9 @@ MaterialStorage::~MaterialStorage() {
 
 	// buffers
 
+	if (default_rd_storage_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(default_rd_storage_buffer);
+	}
 	RD::get_singleton()->free_rid(quad_index_buffer); //array gets freed as dependency
 
 	//def samplers
@@ -2314,7 +2349,7 @@ void MaterialStorage::shader_set_default_texture_parameter(RID p_shader, const S
 	Shader *shader = shader_owner.get_or_null(p_shader);
 	ERR_FAIL_NULL(shader);
 
-	if (p_texture.is_valid() && TextureStorage::get_singleton()->owns_texture(p_texture)) {
+	if (p_texture.is_valid() && (TextureStorage::get_singleton()->owns_texture(p_texture) || RD::get_singleton()->storage_buffer_is_valid(p_texture))) {
 		if (!shader->default_texture_parameter.has(p_name)) {
 			shader->default_texture_parameter[p_name] = HashMap<int, RID>();
 		}

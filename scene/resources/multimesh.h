@@ -122,6 +122,9 @@ public:
 	void set_custom_aabb(const AABB &p_custom);
 	AABB get_custom_aabb() const;
 
+	Error set_indirect_command_buffer(RID p_command_buffer, uint32_t p_max_draw_count = 1, uint32_t p_command_offset = 0, uint32_t p_command_stride = 0, RID p_count_buffer = RID(), uint32_t p_count_offset = 0);
+	Error set_indirect_instance_remap_buffer(RID p_instance_remap_buffer, uint32_t p_instance_remap_offset = 0);
+
 	virtual AABB get_aabb() const;
 
 	virtual RID get_rid() const override;

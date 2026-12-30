@@ -1501,6 +1501,43 @@ RID RenderingDevice::storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> 
 	return id;
 }
 
+bool RenderingDevice::storage_buffer_is_valid(RID p_buffer) {
+	_THREAD_SAFE_METHOD_
+
+	if (storage_buffer_owner.owns(p_buffer)) {
+		return true;
+	}
+	if (vertex_buffer_owner.owns(p_buffer)) {
+		const Buffer *buffer = vertex_buffer_owner.get_or_null(p_buffer);
+		return buffer != nullptr && buffer->usage.has_flag(RDD::BUFFER_USAGE_STORAGE_BIT);
+	}
+	return false;
+}
+
+bool RenderingDevice::storage_buffer_get_size_and_indirect(RID p_buffer, uint32_t &r_size, bool &r_is_indirect) {
+	_THREAD_SAFE_METHOD_
+
+	if (storage_buffer_owner.owns(p_buffer)) {
+		const Buffer *buffer = storage_buffer_owner.get_or_null(p_buffer);
+		if (buffer == nullptr) {
+			return false;
+		}
+		r_size = buffer->size;
+		r_is_indirect = buffer->usage.has_flag(RDD::BUFFER_USAGE_INDIRECT_BIT);
+		return true;
+	}
+	if (vertex_buffer_owner.owns(p_buffer)) {
+		const Buffer *buffer = vertex_buffer_owner.get_or_null(p_buffer);
+		if (buffer == nullptr || !buffer->usage.has_flag(RDD::BUFFER_USAGE_STORAGE_BIT)) {
+			return false;
+		}
+		r_size = buffer->size;
+		r_is_indirect = buffer->usage.has_flag(RDD::BUFFER_USAGE_INDIRECT_BIT);
+		return true;
+	}
+	return false;
+}
+
 RID RenderingDevice::texture_buffer_create(uint32_t p_size_elements, DataFormat p_format, Span<uint8_t> p_data) {
 	uint32_t element_size = get_format_vertex_size(p_format);
 	ERR_FAIL_COND_V_MSG(element_size == 0, RID(), "Format requested is not supported for texture buffers");
@@ -3951,9 +3988,13 @@ RID RenderingDevice::vertex_array_create(uint32_t p_vertex_count, VertexFormatID
 	for (const VertexAttribute &atf : vd.vertex_formats) {
 		ERR_FAIL_COND_V_MSG(atf.binding >= p_src_buffers.size(), RID(), vformat("Vertex attribute location (%d) is missing a buffer for binding (%d).", atf.location, atf.binding));
 		RID buf = p_src_buffers[atf.binding];
-		ERR_FAIL_COND_V(!vertex_buffer_owner.owns(buf), RID());
-
-		Buffer *buffer = vertex_buffer_owner.get_or_null(buf);
+		Buffer *buffer = nullptr;
+		if (vertex_buffer_owner.owns(buf)) {
+			buffer = vertex_buffer_owner.get_or_null(buf);
+		} else if (atf.frequency == VERTEX_FREQUENCY_INSTANCE && storage_buffer_owner.owns(buf)) {
+			buffer = storage_buffer_owner.get_or_null(buf);
+		}
+		ERR_FAIL_NULL_V(buffer, RID());
 
 		// Validate with buffer.
 		{
@@ -3972,10 +4013,10 @@ RID RenderingDevice::vertex_array_create(uint32_t p_vertex_count, VertexFormatID
 				ERR_FAIL_COND_V_MSG(available < element_size, RID(),
 						vformat("Vertex attribute (%d) uses instancing, but it's just too small.", atf.location));
 
-				uint32_t instances_allowed = available / atf.stride;
+				uint32_t instances_allowed = atf.stride == 0 ? 0xFFFFFFFF : uint32_t(available / atf.stride);
 
 				// The remaining space might be able to fit another instance.
-				if ((available % atf.stride) >= element_size) {
+				if (atf.stride != 0 && (available % atf.stride) >= element_size) {
 					++instances_allowed;
 				}
 
@@ -5877,9 +5918,14 @@ void RenderingDevice::draw_list_bind_vertex_buffers_format(DrawListID p_list, Ve
 			// The buffer array can be sparse.
 			continue;
 		}
-		ERR_FAIL_COND_MSG(!vertex_buffer_owner.owns(buffer_rid), "Vertex buffer at index " + itos(i) + " is invalid.");
-
-		Buffer *buffer = vertex_buffer_owner.get_or_null(buffer_rid);
+		Buffer *buffer = nullptr;
+		if (vertex_buffer_owner.owns(buffer_rid)) {
+			buffer = vertex_buffer_owner.get_or_null(buffer_rid);
+		} else if (storage_buffer_owner.owns(buffer_rid)) {
+			buffer = storage_buffer_owner.get_or_null(buffer_rid);
+		} else {
+			ERR_FAIL_MSG("Vertex buffer at index " + itos(i) + " is invalid.");
+		}
 		ERR_FAIL_NULL(buffer);
 
 		_check_transfer_worker_buffer(buffer);
@@ -5912,7 +5958,10 @@ void RenderingDevice::draw_list_bind_vertex_buffers_format(DrawListID p_list, Ve
 			ERR_FAIL_COND_MSG(available < element_size,
 					"Vertex buffer (" + itos(i) + ") uses instancing, but it's just too small.");
 
-			uint32_t instances_allowed = attribute.stride == 0 ? 0 : uint32_t(buffer->size / attribute.stride);
+			uint32_t instances_allowed = attribute.stride == 0 ? 0xFFFFFFFF : uint32_t(available / attribute.stride);
+			if (attribute.stride != 0 && (available % attribute.stride) >= element_size) {
+				++instances_allowed;
+			}
 			max_instances_allowed = MIN(instances_allowed, max_instances_allowed);
 		}
 #endif
@@ -6238,6 +6287,12 @@ void RenderingDevice::draw_list_draw_indirect(DrawListID p_list, bool p_use_indi
 		}
 	}
 
+	if (p_draw_count == 0) {
+		return;
+	}
+
+	ERR_FAIL_COND_MSG((p_offset & 3u) != 0, "Indirect command buffer offset must be 4-byte aligned.");
+
 	if (p_use_indices) {
 #ifdef DEBUG_ENABLED
 		ERR_FAIL_COND_MSG(!draw_list.validation.index_array_count,
@@ -6247,13 +6302,19 @@ void RenderingDevice::draw_list_draw_indirect(DrawListID p_list, bool p_use_indi
 				"The usage of restart indices in index buffer does not match the render primitive in the pipeline.");
 #endif
 
-		ERR_FAIL_COND_MSG(p_offset + 20 > buffer->size, "Offset provided (+20) is past the end of buffer.");
+		const uint32_t effective_stride = p_stride == 0 ? 20u : p_stride;
+		ERR_FAIL_COND_MSG(effective_stride < 20u || (effective_stride & 3u) != 0, "Indexed indirect draw stride must be 4-byte aligned and at least 20 bytes.");
+		const uint64_t required_bytes = uint64_t(p_draw_count) * uint64_t(effective_stride);
+		ERR_FAIL_COND_MSG(p_offset > buffer->size || required_bytes > (buffer->size - p_offset), "Indexed indirect draw range is past the end of buffer.");
 
-		draw_graph.add_draw_list_draw_indexed_indirect(buffer->driver_id, p_offset, p_draw_count, p_stride);
+		draw_graph.add_draw_list_draw_indexed_indirect(buffer->driver_id, p_offset, p_draw_count, effective_stride);
 	} else {
-		ERR_FAIL_COND_MSG(p_offset + 16 > buffer->size, "Offset provided (+16) is past the end of buffer.");
+		const uint32_t effective_stride = p_stride == 0 ? 16u : p_stride;
+		ERR_FAIL_COND_MSG(effective_stride < 16u || (effective_stride & 3u) != 0, "Indirect draw stride must be 4-byte aligned and at least 16 bytes.");
+		const uint64_t required_bytes = uint64_t(p_draw_count) * uint64_t(effective_stride);
+		ERR_FAIL_COND_MSG(p_offset > buffer->size || required_bytes > (buffer->size - p_offset), "Indirect draw range is past the end of buffer.");
 
-		draw_graph.add_draw_list_draw_indirect(buffer->driver_id, p_offset, p_draw_count, p_stride);
+		draw_graph.add_draw_list_draw_indirect(buffer->driver_id, p_offset, p_draw_count, effective_stride);
 	}
 
 	draw_list.state.draw_count++;
@@ -6263,6 +6324,125 @@ void RenderingDevice::draw_list_draw_indirect(DrawListID p_list, bool p_use_indi
 	}
 
 	_check_transfer_worker_buffer(buffer);
+}
+
+void RenderingDevice::draw_list_draw_indirect_count(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset, RID p_count_buffer, uint32_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
+	ERR_RENDER_THREAD_GUARD();
+
+	ERR_FAIL_COND(!draw_list.active);
+
+	Buffer *buffer = storage_buffer_owner.get_or_null(p_buffer);
+	ERR_FAIL_NULL(buffer);
+	ERR_FAIL_COND_MSG(!buffer->usage.has_flag(RDD::BUFFER_USAGE_INDIRECT_BIT), "Indirect command buffer provided was not created with STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT.");
+
+	Buffer *count_buffer = storage_buffer_owner.get_or_null(p_count_buffer);
+	ERR_FAIL_NULL(count_buffer);
+	ERR_FAIL_COND_MSG(!count_buffer->usage.has_flag(RDD::BUFFER_USAGE_INDIRECT_BIT), "Indirect count buffer provided was not created with STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT.");
+
+	if (p_max_draw_count == 0) {
+		return;
+	}
+
+	ERR_FAIL_COND_MSG((p_offset & 3u) != 0 || (p_count_buffer_offset & 3u) != 0, "Indirect command and count offsets must be 4-byte aligned.");
+	ERR_FAIL_COND_MSG(p_count_buffer_offset > count_buffer->size || sizeof(uint32_t) > (count_buffer->size - p_count_buffer_offset), "Indirect count offset (+4) is past the end of count buffer.");
+
+#ifdef DEBUG_ENABLED
+	ERR_FAIL_COND_MSG(!draw_list.validation.pipeline_active,
+			"No render pipeline was set before attempting to draw.");
+	if (draw_list.validation.pipeline_vertex_format != INVALID_ID) {
+		ERR_FAIL_COND_MSG(draw_list.validation.vertex_format == INVALID_ID,
+				"No vertex array was bound, and render pipeline expects vertices.");
+		ERR_FAIL_COND_MSG(draw_list.validation.pipeline_vertex_format != draw_list.validation.vertex_format,
+				"The vertex format used to create the pipeline does not match the vertex format bound.");
+	}
+
+	if (draw_list.validation.pipeline_push_constant_size > 0) {
+		ERR_FAIL_COND_MSG(!draw_list.validation.pipeline_push_constant_supplied,
+				"The shader in this pipeline requires a push constant to be set before drawing, but it's not present.");
+	}
+
+	for (uint32_t i = 0; i < draw_list.state.set_count; i++) {
+		if (draw_list.state.sets[i].pipeline_expected_format == 0) {
+			continue;
+		}
+
+		if (draw_list.state.sets[i].pipeline_expected_format != draw_list.state.sets[i].uniform_set_format) {
+			if (draw_list.state.sets[i].uniform_set_format == 0) {
+				ERR_FAIL_MSG(vformat("Uniforms were never supplied for set (%d) at the time of drawing, which are required by the pipeline.", i));
+			} else if (uniform_set_owner.owns(draw_list.state.sets[i].uniform_set)) {
+				UniformSet *us = uniform_set_owner.get_or_null(draw_list.state.sets[i].uniform_set);
+				const String us_info = us ? vformat("(%d):\n%s\n", i, _shader_uniform_debug(us->shader_id, us->shader_set)) : vformat("(%d, which was just freed) ", i);
+				ERR_FAIL_MSG(vformat("Uniforms supplied for set %sare not the same format as required by the pipeline shader. Pipeline shader requires the following bindings:\n%s", us_info, _shader_uniform_debug(draw_list.state.pipeline_shader)));
+			} else {
+				ERR_FAIL_MSG(vformat("Uniforms supplied for set (%d, which was just freed) are not the same format as required by the pipeline shader. Pipeline shader requires the following bindings:\n%s", i, _shader_uniform_debug(draw_list.state.pipeline_shader)));
+			}
+		}
+	}
+#endif
+
+	if (!driver->api_trait_get(RDD::API_TRAIT_HONORS_PIPELINE_BARRIERS)) {
+		for (uint32_t i = 0; i < draw_list.state.set_count; i++) {
+			if (draw_list.state.sets[i].pipeline_expected_format == 0) {
+				continue;
+			}
+
+			draw_graph.add_draw_list_uniform_set_prepare_for_use(draw_list.state.pipeline_shader_driver_id, draw_list.state.sets[i].uniform_set_driver_id, i);
+		}
+	}
+
+	for (uint32_t i = 0; i < draw_list.state.set_count; i++) {
+		if (draw_list.state.sets[i].pipeline_expected_format == 0) {
+			continue;
+		}
+		if (!draw_list.state.sets[i].bound) {
+			draw_graph.add_draw_list_bind_uniform_set(draw_list.state.pipeline_shader_driver_id, draw_list.state.sets[i].uniform_set_driver_id, i);
+
+			UniformSet *uniform_set = uniform_set_owner.get_or_null(draw_list.state.sets[i].uniform_set);
+			ERR_FAIL_NULL(uniform_set);
+			_uniform_set_update_shared(uniform_set);
+			_uniform_set_update_clears(uniform_set);
+
+			draw_graph.add_draw_list_usages(uniform_set->draw_trackers, uniform_set->draw_trackers_usage);
+
+			draw_list.state.sets[i].bound = true;
+		}
+	}
+
+	if (p_use_indices) {
+#ifdef DEBUG_ENABLED
+		ERR_FAIL_COND_MSG(!draw_list.validation.index_array_count,
+				"Draw command requested indices, but no index buffer was set.");
+
+		ERR_FAIL_COND_MSG(draw_list.validation.pipeline_uses_restart_indices != draw_list.validation.index_buffer_uses_restart_indices,
+				"The usage of restart indices in index buffer does not match the render primitive in the pipeline.");
+#endif
+
+		const uint32_t effective_stride = p_stride == 0 ? 20u : p_stride;
+		ERR_FAIL_COND_MSG(effective_stride < 20u || (effective_stride & 3u) != 0, "Indexed indirect draw stride must be 4-byte aligned and at least 20 bytes.");
+		const uint64_t required_bytes = uint64_t(p_max_draw_count) * uint64_t(effective_stride);
+		ERR_FAIL_COND_MSG(p_offset > buffer->size || required_bytes > (buffer->size - p_offset), "Indexed indirect draw range is past the end of buffer.");
+
+		draw_graph.add_draw_list_draw_indexed_indirect_count(buffer->driver_id, p_offset, count_buffer->driver_id, p_count_buffer_offset, p_max_draw_count, effective_stride);
+	} else {
+		const uint32_t effective_stride = p_stride == 0 ? 16u : p_stride;
+		ERR_FAIL_COND_MSG(effective_stride < 16u || (effective_stride & 3u) != 0, "Indirect draw stride must be 4-byte aligned and at least 16 bytes.");
+		const uint64_t required_bytes = uint64_t(p_max_draw_count) * uint64_t(effective_stride);
+		ERR_FAIL_COND_MSG(p_offset > buffer->size || required_bytes > (buffer->size - p_offset), "Indirect draw range is past the end of buffer.");
+
+		draw_graph.add_draw_list_draw_indirect_count(buffer->driver_id, p_offset, count_buffer->driver_id, p_count_buffer_offset, p_max_draw_count, effective_stride);
+	}
+
+	draw_list.state.draw_count++;
+
+	if (buffer->draw_tracker != nullptr) {
+		draw_graph.add_draw_list_usage(buffer->draw_tracker, RDG::RESOURCE_USAGE_INDIRECT_BUFFER_READ);
+	}
+	if (count_buffer->draw_tracker != nullptr) {
+		draw_graph.add_draw_list_usage(count_buffer->draw_tracker, RDG::RESOURCE_USAGE_INDIRECT_BUFFER_READ);
+	}
+
+	_check_transfer_worker_buffer(buffer);
+	_check_transfer_worker_buffer(count_buffer);
 }
 
 void RenderingDevice::draw_list_set_viewport(DrawListID p_list, const Rect2 &p_rect) {
@@ -7085,6 +7265,188 @@ void RenderingDevice::compute_list_add_barrier(ComputeListID p_list) {
 	if (compute_list_barrier_state.push_constant_size > 0) {
 		compute_list_set_push_constant(p_list, compute_list_barrier_state.push_constant_data, compute_list_barrier_state.push_constant_size);
 	}
+}
+
+Error RenderingDevice::compute_list_add_uav_barrier(ComputeListID p_list, Span<RID> p_resources, bool p_dst_read_only, bool p_dst_indirect) {
+	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
+
+	ERR_FAIL_COND_V(p_list != ID_TYPE_COMPUTE_LIST, ERR_INVALID_PARAMETER);
+	ERR_FAIL_COND_V(!compute_list.active, ERR_INVALID_PARAMETER);
+
+	thread_local LocalVector<Buffer *> validated_buffers;
+	thread_local LocalVector<RID> validated_buffer_rids;
+	thread_local LocalVector<Texture *> validated_textures;
+	thread_local LocalVector<RID> validated_texture_rids;
+	validated_buffers.clear();
+	validated_buffer_rids.clear();
+	validated_textures.clear();
+	validated_texture_rids.clear();
+
+	bool has_indirect_buffer = false;
+	for (uint32_t i = 0; i < p_resources.size(); i++) {
+		const RID rid = p_resources[i];
+		ERR_FAIL_COND_V_MSG(!rid.is_valid(), ERR_INVALID_PARAMETER, "Invalid empty RID passed to compute_list_add_uav_barrier.");
+
+		Buffer *buffer = nullptr;
+		if (storage_buffer_owner.owns(rid)) {
+			buffer = storage_buffer_owner.get_or_null(rid);
+		} else if (vertex_buffer_owner.owns(rid)) {
+			buffer = vertex_buffer_owner.get_or_null(rid);
+			ERR_FAIL_COND_V_MSG(buffer == nullptr || !buffer->usage.has_flag(RDD::BUFFER_USAGE_STORAGE_BIT), ERR_INVALID_PARAMETER, "Vertex buffer passed to compute_list_add_uav_barrier was not created with BUFFER_CREATION_AS_STORAGE_BIT.");
+		} else if (index_buffer_owner.owns(rid)) {
+			buffer = index_buffer_owner.get_or_null(rid);
+			ERR_FAIL_COND_V_MSG(buffer == nullptr || !buffer->usage.has_flag(RDD::BUFFER_USAGE_STORAGE_BIT), ERR_INVALID_PARAMETER, "Index buffer passed to compute_list_add_uav_barrier was not created with BUFFER_CREATION_AS_STORAGE_BIT.");
+		}
+
+		if (buffer != nullptr) {
+			const bool is_indirect = buffer->usage.has_flag(RDD::BUFFER_USAGE_INDIRECT_BIT);
+			if (p_dst_indirect && !p_dst_read_only) {
+				ERR_FAIL_COND_V_MSG(!is_indirect, ERR_INVALID_PARAMETER, "Buffer passed to compute_list_add_uav_barrier with dst_indirect=true and dst_read_only=false was not created with STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT.");
+			}
+			if (is_indirect) {
+				has_indirect_buffer = true;
+			}
+			bool duplicate = false;
+			for (uint32_t j = 0; j < validated_buffers.size(); j++) {
+				if (validated_buffers[j]->driver_id == buffer->driver_id) {
+					duplicate = true;
+					break;
+				}
+			}
+			if (!duplicate) {
+				validated_buffers.push_back(buffer);
+				validated_buffer_rids.push_back(rid);
+			}
+			continue;
+		}
+
+		Texture *texture = texture_owner.get_or_null(rid);
+		if (texture != nullptr) {
+			ERR_FAIL_COND_V_MSG(!(texture->usage_flags & TEXTURE_USAGE_STORAGE_BIT), ERR_INVALID_PARAMETER, "Texture passed to compute_list_add_uav_barrier was not created with TEXTURE_USAGE_STORAGE_BIT.");
+			ERR_FAIL_COND_V_MSG(p_dst_indirect && !p_dst_read_only, ERR_INVALID_PARAMETER, "Storage texture cannot use dst_indirect=true without dst_read_only=true in compute_list_add_uav_barrier.");
+			RID root_rid = texture->owner.is_valid() ? texture->owner : rid;
+			Texture *root_texture = texture->owner.is_valid() ? texture_owner.get_or_null(texture->owner) : texture;
+			ERR_FAIL_NULL_V(root_texture, ERR_INVALID_PARAMETER);
+			bool duplicate = false;
+			for (uint32_t j = 0; j < validated_textures.size(); j++) {
+				if (validated_textures[j]->driver_id == root_texture->driver_id) {
+					duplicate = true;
+					break;
+				}
+			}
+			if (!duplicate) {
+				validated_textures.push_back(root_texture);
+				validated_texture_rids.push_back(root_rid);
+			}
+			continue;
+		}
+
+		ERR_FAIL_V_MSG(ERR_INVALID_PARAMETER, "RID passed to compute_list_add_uav_barrier is neither a storage buffer nor a storage texture.");
+	}
+
+	if (p_dst_indirect && !p_resources.is_empty()) {
+		ERR_FAIL_COND_V_MSG(!has_indirect_buffer, ERR_INVALID_PARAMETER, "compute_list_add_uav_barrier with dst_indirect=true requires at least one buffer with STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT.");
+	}
+
+	const BitField<RDD::PipelineStageBits> src_stages = RDD::PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+	BitField<RDD::PipelineStageBits> dst_stages = {};
+	if (!p_dst_indirect || p_dst_read_only || !validated_textures.is_empty()) {
+		dst_stages.set_flag(RDD::PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+	}
+	if (p_dst_indirect) {
+		dst_stages.set_flag(RDD::PIPELINE_STAGE_DRAW_INDIRECT_BIT);
+	}
+
+	const BitField<RDD::BarrierAccessBits> src_access = RDD::BARRIER_ACCESS_SHADER_READ_BIT | RDD::BARRIER_ACCESS_SHADER_WRITE_BIT;
+	BitField<RDD::BarrierAccessBits> global_dst_access = {};
+	if (p_dst_read_only || p_dst_indirect) {
+		if (p_dst_read_only) {
+			global_dst_access.set_flag(RDD::BARRIER_ACCESS_SHADER_READ_BIT);
+		}
+		if (p_dst_indirect) {
+			global_dst_access.set_flag(RDD::BARRIER_ACCESS_INDIRECT_COMMAND_READ_BIT);
+		}
+	} else {
+		global_dst_access = RDD::BARRIER_ACCESS_SHADER_READ_BIT | RDD::BARRIER_ACCESS_SHADER_WRITE_BIT;
+	}
+
+	thread_local LocalVector<RDD::MemoryAccessBarrier> memory_barriers;
+	thread_local LocalVector<RDD::BufferBarrier> buffer_barriers;
+	thread_local LocalVector<RDD::TextureBarrier> texture_barriers;
+	memory_barriers.clear();
+	buffer_barriers.clear();
+	texture_barriers.clear();
+
+	if (p_resources.is_empty()) {
+		RDD::MemoryAccessBarrier mem_barrier;
+		mem_barrier.src_access = src_access;
+		mem_barrier.dst_access = global_dst_access;
+		memory_barriers.push_back(mem_barrier);
+	} else {
+		for (uint32_t i = 0; i < validated_buffers.size(); i++) {
+			Buffer *buffer = validated_buffers[i];
+			if (_buffer_make_mutable(buffer, validated_buffer_rids[i])) {
+				draw_graph.add_synchronization();
+			}
+			if (buffer->draw_tracker != nullptr) {
+				draw_graph.add_compute_list_usage(buffer->draw_tracker, RDG::RESOURCE_USAGE_STORAGE_BUFFER_READ_WRITE);
+			}
+			_check_transfer_worker_buffer(buffer);
+
+			BitField<RDD::BarrierAccessBits> per_buf_dst_access = {};
+			if (p_dst_read_only || p_dst_indirect) {
+				if (p_dst_read_only) {
+					per_buf_dst_access.set_flag(RDD::BARRIER_ACCESS_SHADER_READ_BIT);
+				}
+				if (p_dst_indirect && buffer->usage.has_flag(RDD::BUFFER_USAGE_INDIRECT_BIT)) {
+					per_buf_dst_access.set_flag(RDD::BARRIER_ACCESS_INDIRECT_COMMAND_READ_BIT);
+				}
+			} else {
+				per_buf_dst_access = RDD::BARRIER_ACCESS_SHADER_READ_BIT | RDD::BARRIER_ACCESS_SHADER_WRITE_BIT;
+			}
+
+			RDD::BufferBarrier buf_barrier;
+			buf_barrier.buffer = buffer->driver_id;
+			buf_barrier.src_access = src_access;
+			buf_barrier.dst_access = per_buf_dst_access;
+			buf_barrier.offset = 0;
+			buf_barrier.size = RDD::BUFFER_WHOLE_SIZE;
+			buffer_barriers.push_back(buf_barrier);
+		}
+
+		BitField<RDD::BarrierAccessBits> texture_dst_access = {};
+		if (p_dst_read_only) {
+			texture_dst_access = RDD::BARRIER_ACCESS_SHADER_READ_BIT;
+		} else {
+			texture_dst_access = RDD::BARRIER_ACCESS_SHADER_READ_BIT | RDD::BARRIER_ACCESS_SHADER_WRITE_BIT;
+		}
+		for (uint32_t i = 0; i < validated_textures.size(); i++) {
+			Texture *texture = validated_textures[i];
+			RID texture_rid = validated_texture_rids[i];
+			if (texture->pending_clear) {
+				_texture_check_pending_clear(texture_rid, texture);
+			}
+			if (_texture_make_mutable(texture, texture_rid)) {
+				draw_graph.add_synchronization();
+			}
+			if (texture->draw_tracker != nullptr) {
+				draw_graph.add_compute_list_usage(texture->draw_tracker, RDG::RESOURCE_USAGE_STORAGE_IMAGE_READ_WRITE);
+			}
+			_check_transfer_worker_texture(texture);
+
+			RDD::TextureBarrier tex_barrier;
+			tex_barrier.texture = texture->driver_id;
+			tex_barrier.src_access = src_access;
+			tex_barrier.dst_access = texture_dst_access;
+			tex_barrier.prev_layout = RDD::TEXTURE_LAYOUT_STORAGE_OPTIMAL;
+			tex_barrier.next_layout = RDD::TEXTURE_LAYOUT_STORAGE_OPTIMAL;
+			tex_barrier.subresources = texture->barrier_range();
+			texture_barriers.push_back(tex_barrier);
+		}
+	}
+
+	draw_graph.add_compute_list_pipeline_barrier(src_stages, dst_stages, memory_barriers, buffer_barriers, texture_barriers);
+	return OK;
 }
 
 void RenderingDevice::compute_list_end() {
@@ -9106,6 +9468,7 @@ void RenderingDevice::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("uniform_buffer_create", "size_bytes", "data", "creation_bits"), &RenderingDevice::_uniform_buffer_create, DEFVAL(Vector<uint8_t>()), DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("storage_buffer_create", "size_bytes", "data", "usage", "creation_bits"), &RenderingDevice::_storage_buffer_create, DEFVAL(Vector<uint8_t>()), DEFVAL(0), DEFVAL(0));
+	ClassDB::bind_method(D_METHOD("storage_buffer_is_valid", "buffer"), &RenderingDevice::storage_buffer_is_valid);
 	ClassDB::bind_method(D_METHOD("texture_buffer_create", "size_bytes", "format", "data"), &RenderingDevice::_texture_buffer_create, DEFVAL(Vector<uint8_t>()));
 
 	ClassDB::bind_method(D_METHOD("uniform_set_create", "uniforms", "shader", "shader_set"), &RenderingDevice::_uniform_set_create);
@@ -9160,6 +9523,7 @@ void RenderingDevice::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("draw_list_draw", "draw_list", "use_indices", "instances", "procedural_vertex_count"), &RenderingDevice::draw_list_draw, DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("draw_list_draw_indirect", "draw_list", "use_indices", "buffer", "offset", "draw_count", "stride"), &RenderingDevice::draw_list_draw_indirect, DEFVAL(0), DEFVAL(1), DEFVAL(0));
+	ClassDB::bind_method(D_METHOD("draw_list_draw_indirect_count", "draw_list", "use_indices", "buffer", "offset", "count_buffer", "count_buffer_offset", "max_draw_count", "stride"), &RenderingDevice::draw_list_draw_indirect_count, DEFVAL(0));
 
 	ClassDB::bind_method(D_METHOD("draw_list_enable_scissor", "draw_list", "rect"), &RenderingDevice::draw_list_enable_scissor, DEFVAL(Rect2()));
 	ClassDB::bind_method(D_METHOD("draw_list_disable_scissor", "draw_list"), &RenderingDevice::draw_list_disable_scissor);
@@ -9178,6 +9542,7 @@ void RenderingDevice::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("compute_list_dispatch", "compute_list", "x_groups", "y_groups", "z_groups"), &RenderingDevice::compute_list_dispatch);
 	ClassDB::bind_method(D_METHOD("compute_list_dispatch_indirect", "compute_list", "buffer", "offset"), &RenderingDevice::compute_list_dispatch_indirect);
 	ClassDB::bind_method(D_METHOD("compute_list_add_barrier", "compute_list"), &RenderingDevice::compute_list_add_barrier);
+	ClassDB::bind_method(D_METHOD("compute_list_add_uav_barrier", "compute_list", "resources", "dst_read_only", "dst_indirect"), &RenderingDevice::_compute_list_add_uav_barrier, DEFVAL(TypedArray<RID>()), DEFVAL(false), DEFVAL(false));
 	ClassDB::bind_method(D_METHOD("compute_list_end"), &RenderingDevice::compute_list_end);
 
 	ClassDB::bind_method(D_METHOD("raytracing_list_begin"), &RenderingDevice::raytracing_list_begin);
@@ -10248,6 +10613,17 @@ void RenderingDevice::_draw_list_set_push_constant(DrawListID p_list, const Vect
 void RenderingDevice::_compute_list_set_push_constant(ComputeListID p_list, const Vector<uint8_t> &p_data, uint32_t p_data_size) {
 	ERR_FAIL_COND(p_data_size > (uint32_t)p_data.size());
 	compute_list_set_push_constant(p_list, p_data.ptr(), p_data_size);
+}
+
+Error RenderingDevice::_compute_list_add_uav_barrier(ComputeListID p_list, const TypedArray<RID> &p_resources, bool p_dst_read_only, bool p_dst_indirect) {
+	thread_local LocalVector<RID> resources;
+	resources.resize(p_resources.size());
+	for (int i = 0; i < p_resources.size(); i++) {
+		Variant v = p_resources[i];
+		ERR_FAIL_COND_V_MSG(v.get_type() != Variant::RID, ERR_INVALID_PARAMETER, "Element in compute_list_add_uav_barrier resources array is not an RID.");
+		resources[i] = v;
+	}
+	return compute_list_add_uav_barrier(p_list, Span<RID>(resources.ptr(), resources.size()), p_dst_read_only, p_dst_indirect);
 }
 
 void RenderingDevice::_raytracing_list_set_push_constant(RaytracingListID p_list, const Vector<uint8_t> &p_data, uint32_t p_data_size) {

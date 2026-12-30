@@ -131,6 +131,7 @@ const char *ShaderLanguage::token_names[TK_MAX] = {
 	"TYPE_SAMPLERCUBE",
 	"TYPE_SAMPLERCUBEARRAY",
 	"TYPE_SAMPLEREXT",
+	"TYPE_STORAGE_BUFFER",
 	"INTERPOLATION_FLAT",
 	"INTERPOLATION_SMOOTH",
 	"CONST",
@@ -198,6 +199,7 @@ const char *ShaderLanguage::token_names[TK_MAX] = {
 	"UNIFORM_GROUP",
 	"INSTANCE",
 	"GLOBAL",
+	"READONLY",
 	"VARYING",
 	"ARG_IN",
 	"ARG_OUT",
@@ -324,6 +326,7 @@ const ShaderLanguage::KeyWord ShaderLanguage::keyword_list[] = {
 	{ TK_TYPE_SAMPLERCUBE, "samplerCube", KCF_SAMPLER_DATATYPE, {}, {} },
 	{ TK_TYPE_SAMPLERCUBEARRAY, "samplerCubeArray", KCF_SAMPLER_DATATYPE, {}, {} },
 	{ TK_TYPE_SAMPLEREXT, "samplerExternalOES", KCF_SAMPLER_DATATYPE, {}, {} },
+	{ TK_TYPE_STORAGE_BUFFER, "storage_buffer", CF_UNIFORM_TYPE, { "canvas_item", "particles", "sky", "fog", "texture_blit" }, {} },
 
 	// interpolation qualifiers
 
@@ -351,6 +354,7 @@ const ShaderLanguage::KeyWord ShaderLanguage::keyword_list[] = {
 
 	{ TK_INSTANCE, "instance", CF_GLOBAL_SPACE | CF_UNIFORM_QUALIFIER, {}, {} },
 	{ TK_GLOBAL, "global", CF_GLOBAL_SPACE | CF_UNIFORM_QUALIFIER, {}, {} },
+	{ TK_READONLY, "readonly", CF_GLOBAL_SPACE | CF_UNIFORM_QUALIFIER | CF_UNIFORM_TYPE, { "canvas_item", "particles", "sky", "fog", "texture_blit" }, {} },
 
 	// block keywords
 
@@ -1044,7 +1048,8 @@ bool ShaderLanguage::is_token_datatype(TokenType p_type) {
 			p_type == TK_TYPE_USAMPLER3D ||
 			p_type == TK_TYPE_SAMPLERCUBE ||
 			p_type == TK_TYPE_SAMPLERCUBEARRAY ||
-			p_type == TK_TYPE_SAMPLEREXT);
+			p_type == TK_TYPE_SAMPLEREXT ||
+			p_type == TK_TYPE_STORAGE_BUFFER);
 }
 
 ShaderLanguage::DataType ShaderLanguage::get_token_datatype(TokenType p_type) {
@@ -1181,6 +1186,8 @@ String ShaderLanguage::get_datatype_name(DataType p_type) {
 			return "samplerCubeArray";
 		case TYPE_SAMPLEREXT:
 			return "samplerExternalOES";
+		case TYPE_STORAGE_BUFFER:
+			return "storage_buffer";
 		case TYPE_STRUCT:
 			return "struct";
 		case TYPE_MAX:
@@ -1592,7 +1599,7 @@ bool ShaderLanguage::_validate_operator(const BlockNode *p_block, const Function
 
 			DataType na = p_op->arguments[0]->get_datatype();
 			DataType nb = p_op->arguments[1]->get_datatype();
-			valid = na == nb;
+			valid = na == nb && !is_storage_buffer_type(na);
 			ret_type = TYPE_BOOL;
 		} break;
 		case OP_LESS:
@@ -2042,7 +2049,7 @@ bool ShaderLanguage::_validate_operator(const BlockNode *p_block, const Function
 				}
 			}
 
-			valid = na == TYPE_BOOL && is_same && !is_sampler_type(nb);
+			valid = na == TYPE_BOOL && is_same && !is_sampler_type(nb) && !is_storage_buffer_type(nb);
 			ret_type = nb;
 			ret_size = sa;
 		} break;
@@ -3557,6 +3564,36 @@ const ShaderLanguage::BuiltinFuncDef ShaderLanguage::builtin_func_defs[] = {
 	{ "frexp", TYPE_VEC3, { TYPE_VEC3, TYPE_IVEC3, TYPE_VOID }, { "x", "exp" }, TAG_GLOBAL, true },
 	{ "frexp", TYPE_VEC4, { TYPE_VEC4, TYPE_IVEC4, TYPE_VOID }, { "x", "exp" }, TAG_GLOBAL, true },
 
+	// readonly storage_buffer helpers (spatial shaders)
+
+	{ "storage_buffer_length", TYPE_INT, { TYPE_STORAGE_BUFFER, TYPE_VOID }, { "buffer" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_uint", TYPE_UINT, { TYPE_STORAGE_BUFFER, TYPE_UINT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_uint", TYPE_UINT, { TYPE_STORAGE_BUFFER, TYPE_INT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_uvec2", TYPE_UVEC2, { TYPE_STORAGE_BUFFER, TYPE_UINT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_uvec2", TYPE_UVEC2, { TYPE_STORAGE_BUFFER, TYPE_INT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_uvec3", TYPE_UVEC3, { TYPE_STORAGE_BUFFER, TYPE_UINT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_uvec3", TYPE_UVEC3, { TYPE_STORAGE_BUFFER, TYPE_INT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_uvec4", TYPE_UVEC4, { TYPE_STORAGE_BUFFER, TYPE_UINT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_uvec4", TYPE_UVEC4, { TYPE_STORAGE_BUFFER, TYPE_INT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_int", TYPE_INT, { TYPE_STORAGE_BUFFER, TYPE_UINT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_int", TYPE_INT, { TYPE_STORAGE_BUFFER, TYPE_INT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_ivec2", TYPE_IVEC2, { TYPE_STORAGE_BUFFER, TYPE_UINT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_ivec2", TYPE_IVEC2, { TYPE_STORAGE_BUFFER, TYPE_INT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_ivec3", TYPE_IVEC3, { TYPE_STORAGE_BUFFER, TYPE_UINT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_ivec3", TYPE_IVEC3, { TYPE_STORAGE_BUFFER, TYPE_INT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_ivec4", TYPE_IVEC4, { TYPE_STORAGE_BUFFER, TYPE_UINT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_ivec4", TYPE_IVEC4, { TYPE_STORAGE_BUFFER, TYPE_INT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_float", TYPE_FLOAT, { TYPE_STORAGE_BUFFER, TYPE_UINT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_float", TYPE_FLOAT, { TYPE_STORAGE_BUFFER, TYPE_INT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_vec2", TYPE_VEC2, { TYPE_STORAGE_BUFFER, TYPE_UINT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_vec2", TYPE_VEC2, { TYPE_STORAGE_BUFFER, TYPE_INT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_vec3", TYPE_VEC3, { TYPE_STORAGE_BUFFER, TYPE_UINT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_vec3", TYPE_VEC3, { TYPE_STORAGE_BUFFER, TYPE_INT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_vec4", TYPE_VEC4, { TYPE_STORAGE_BUFFER, TYPE_UINT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_vec4", TYPE_VEC4, { TYPE_STORAGE_BUFFER, TYPE_INT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_mat4", TYPE_MAT4, { TYPE_STORAGE_BUFFER, TYPE_UINT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+	{ "storage_buffer_load_mat4", TYPE_MAT4, { TYPE_STORAGE_BUFFER, TYPE_INT, TYPE_VOID }, { "buffer", "word_offset" }, TAG_GLOBAL, true },
+
 	{ nullptr, TYPE_VOID, { TYPE_VOID }, { "" }, TAG_GLOBAL, false }
 };
 
@@ -4296,7 +4333,11 @@ bool ShaderLanguage::is_float_type(DataType p_type) {
 	}
 }
 bool ShaderLanguage::is_sampler_type(DataType p_type) {
-	return p_type > TYPE_MAT4 && p_type < TYPE_STRUCT;
+	return p_type > TYPE_MAT4 && p_type <= TYPE_SAMPLEREXT;
+}
+
+bool ShaderLanguage::is_storage_buffer_type(DataType p_type) {
+	return p_type == TYPE_STORAGE_BUFFER;
 }
 
 bool ShaderLanguage::ShaderLanguage::is_hint_color(ShaderLanguage::ShaderNode::Uniform::Hint p_hint) {
@@ -4606,8 +4647,9 @@ Variant ShaderLanguage::constant_value_to_variant(const Vector<Scalar> &p_value,
 			case ShaderLanguage::TYPE_USAMPLER3D:
 			case ShaderLanguage::TYPE_SAMPLERCUBE:
 			case ShaderLanguage::TYPE_SAMPLERCUBEARRAY:
-			case ShaderLanguage::TYPE_SAMPLEREXT: {
-				// Texture types, likely not relevant here.
+			case ShaderLanguage::TYPE_SAMPLEREXT:
+			case ShaderLanguage::TYPE_STORAGE_BUFFER: {
+				// Texture/storage buffer types, likely not relevant here.
 				break;
 			}
 			case ShaderLanguage::TYPE_STRUCT:
@@ -4907,6 +4949,10 @@ Variant ShaderLanguage::get_default_datatype_value(DataType p_type, int p_array_
 			}
 			break;
 		}
+		case ShaderLanguage::TYPE_STORAGE_BUFFER: {
+			VariantInitializer<RID>::init(&value);
+			VariantDefaultInitializer<RID>::init(&value);
+		} break;
 		default: {
 		} break;
 	}
@@ -5133,6 +5179,9 @@ PropertyInfo ShaderLanguage::uniform_to_property_info(const ShaderNode::Uniform 
 				pi.hint_string = "ExternalTexture";
 			}
 		} break;
+		case ShaderLanguage::TYPE_STORAGE_BUFFER: {
+			pi.type = Variant::RID;
+		} break;
 		case ShaderLanguage::TYPE_STRUCT: {
 			// FIXME: Implement this.
 		} break;
@@ -5207,6 +5256,8 @@ uint32_t ShaderLanguage::get_datatype_size(ShaderLanguage::DataType p_type) {
 		case TYPE_SAMPLERCUBEARRAY:
 			return 16;
 		case TYPE_SAMPLEREXT:
+			return 16;
+		case TYPE_STORAGE_BUFFER:
 			return 16;
 		case TYPE_STRUCT:
 			return 0;
@@ -5351,6 +5402,7 @@ ShaderLanguage::DataType ShaderLanguage::get_scalar_type(DataType p_type) {
 		TYPE_FLOAT,
 		TYPE_FLOAT,
 		TYPE_VOID,
+		TYPE_VOID,
 	};
 
 	static_assert(std_size(scalar_types) == TYPE_MAX);
@@ -5392,6 +5444,7 @@ int ShaderLanguage::get_cardinality(DataType p_type) {
 		1,
 		1,
 		1,
+		0,
 		1,
 	};
 
@@ -5584,6 +5637,12 @@ bool ShaderLanguage::_validate_assign(Node *p_node, const FunctionInfo &p_functi
 		OperatorNode *op = static_cast<OperatorNode *>(p_node);
 
 		if (op->op == OP_INDEX) {
+			if (op->arguments.size() > 0 && is_storage_buffer_type(op->arguments[0]->get_datatype())) {
+				if (r_message) {
+					*r_message = RTR("Readonly storage_buffer cannot be modified.");
+				}
+				return false;
+			}
 			return _validate_assign(op->arguments[0], p_function_info, r_message);
 
 		} else if (_is_operator_assign(op->op)) {
@@ -7355,6 +7414,16 @@ ShaderLanguage::Node *ShaderLanguage::_parse_expression(BlockNode *p_block, cons
 								default:
 									break;
 							}
+							break;
+						case TYPE_STORAGE_BUFFER:
+							if (index->type == Node::NODE_TYPE_CONSTANT && index->get_datatype() == TYPE_INT) {
+								int32_t index_constant = static_cast<ConstantNode *>(index)->values[0].sint;
+								if (index_constant < 0) {
+									_set_error(vformat(RTR("Index [%d] cannot be negative."), index_constant));
+									return nullptr;
+								}
+							}
+							member_type = TYPE_UINT;
 							break;
 						default: {
 							_set_error(vformat(RTR("An object of type '%s' can't be indexed."), (expr->get_datatype() == TYPE_STRUCT ? expr->get_datatype_name() : get_datatype_name(expr->get_datatype()))));
@@ -9437,7 +9506,7 @@ Error ShaderLanguage::_parse_shader(const HashMap<StringName, FunctionInfo> &p_f
 							return ERR_PARSE_ERROR;
 						}
 
-						if (type == TYPE_VOID || is_sampler_type(type)) {
+						if (type == TYPE_VOID || is_sampler_type(type) || is_storage_buffer_type(type)) {
 							_set_error(vformat(RTR("A '%s' data type is not allowed here."), get_datatype_name(type)));
 							return ERR_PARSE_ERROR;
 						}
@@ -9578,8 +9647,18 @@ Error ShaderLanguage::_parse_shader(const HashMap<StringName, FunctionInfo> &p_f
 				}
 			};
 				[[fallthrough]];
+			case TK_READONLY:
 			case TK_UNIFORM:
 			case TK_VARYING: {
+				bool has_readonly_qualifier = false;
+				if (tk.type == TK_READONLY) {
+					has_readonly_qualifier = true;
+					tk = _get_token();
+					if (tk.type != TK_UNIFORM) {
+						_set_expected_after_error("uniform", "readonly");
+						return ERR_PARSE_ERROR;
+					}
+				}
 				bool is_uniform = tk.type == TK_UNIFORM;
 #ifdef DEBUG_ENABLED
 				keyword_completion_context = CF_UNSPECIFIED;
@@ -9597,6 +9676,14 @@ Error ShaderLanguage::_parse_shader(const HashMap<StringName, FunctionInfo> &p_f
 				int array_size = 0;
 
 				tk = _get_token();
+				if (is_uniform && tk.type == TK_READONLY) {
+					if (has_readonly_qualifier) {
+						_set_error(RTR("Duplicated 'readonly' qualifier."));
+						return ERR_PARSE_ERROR;
+					}
+					has_readonly_qualifier = true;
+					tk = _get_token();
+				}
 #ifdef DEBUG_ENABLED
 				bool temp_error = false;
 				uint32_t datatype_flag;
@@ -9691,6 +9778,30 @@ Error ShaderLanguage::_parse_shader(const HashMap<StringName, FunctionInfo> &p_f
 
 				type = get_token_datatype(tk.type);
 
+				if (has_readonly_qualifier && !is_storage_buffer_type(type)) {
+					_set_error(RTR("The 'readonly' qualifier is only supported for 'storage_buffer' uniforms."));
+					return ERR_PARSE_ERROR;
+				}
+
+				if (is_storage_buffer_type(type)) {
+					if (!is_uniform) {
+						_set_error(RTR("Invalid data type for varying."));
+						return ERR_PARSE_ERROR;
+					}
+					if (!is_shader_inc && String(shader_type_identifier) != "spatial") {
+						_set_error(vformat(RTR("The 'storage_buffer' uniform type is only supported in 'spatial' shaders (found '%s')."), String(shader_type_identifier)));
+						return ERR_PARSE_ERROR;
+					}
+					if (uniform_scope != ShaderNode::Uniform::SCOPE_LOCAL) {
+						_set_error(RTR("The 'global' and 'instance' qualifiers are not supported for 'storage_buffer' uniforms."));
+						return ERR_PARSE_ERROR;
+					}
+					if (precision != PRECISION_DEFAULT) {
+						_set_error(RTR("Precision modifiers are not supported for 'storage_buffer' uniforms."));
+						return ERR_PARSE_ERROR;
+					}
+				}
+
 				if (precision != PRECISION_DEFAULT && _validate_precision(type, precision) != OK) {
 					return ERR_PARSE_ERROR;
 				}
@@ -9777,7 +9888,24 @@ Error ShaderLanguage::_parse_shader(const HashMap<StringName, FunctionInfo> &p_f
 						tk = _get_token();
 					}
 
-					if (is_sampler_type(type)) {
+					if (is_storage_buffer_type(type)) {
+						if (uniform.array_size > 0) {
+							_set_error(RTR("Uniform arrays of 'storage_buffer' are not supported."));
+							return ERR_PARSE_ERROR;
+						}
+						if (tk.type == TK_COLON) {
+							_set_error(RTR("Uniform hints are not supported for 'storage_buffer' uniforms."));
+							return ERR_PARSE_ERROR;
+						}
+						if (tk.type == TK_OP_ASSIGN) {
+							_set_error(RTR("Default values are not supported for 'storage_buffer' uniforms."));
+							return ERR_PARSE_ERROR;
+						}
+						uniform.texture_order = texture_uniforms++;
+						uniform.texture_binding = texture_binding++;
+						uniform.order = -1;
+						uniform.prop_order = prop_index++;
+					} else if (is_sampler_type(type)) {
 						if (uniform_scope == ShaderNode::Uniform::SCOPE_INSTANCE) {
 							_set_error(vformat(RTR("The '%s' qualifier is not supported for sampler types."), "SCOPE_INSTANCE"));
 							return ERR_PARSE_ERROR;
@@ -10936,6 +11064,10 @@ Error ShaderLanguage::_parse_shader(const HashMap<StringName, FunctionInfo> &p_f
 						param_type = get_token_datatype(tk.type);
 						if (param_type == TYPE_VOID) {
 							_set_error(RTR("Void type not allowed as argument."));
+							return ERR_PARSE_ERROR;
+						}
+						if (is_storage_buffer_type(param_type)) {
+							_set_error(RTR("Storage buffer types cannot be passed as function parameters; access the uniform directly."));
 							return ERR_PARSE_ERROR;
 						}
 					}

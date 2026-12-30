@@ -68,6 +68,7 @@ public:
 			TYPE_BIND_UNIFORM_SETS,
 			TYPE_DISPATCH,
 			TYPE_DISPATCH_INDIRECT,
+			TYPE_PIPELINE_BARRIER,
 			TYPE_SET_PUSH_CONSTANT,
 			TYPE_UNIFORM_SET_PREPARE_FOR_USE
 		};
@@ -87,6 +88,8 @@ public:
 			TYPE_DRAW_INDEXED,
 			TYPE_DRAW_INDIRECT,
 			TYPE_DRAW_INDEXED_INDIRECT,
+			TYPE_DRAW_INDIRECT_COUNT,
+			TYPE_DRAW_INDEXED_INDIRECT_COUNT,
 			TYPE_EXECUTE_COMMANDS,
 			TYPE_NEXT_SUBPASS,
 			TYPE_SET_BLEND_CONSTANTS,
@@ -632,6 +635,24 @@ private:
 		uint32_t stride = 0;
 	};
 
+	struct DrawListDrawIndirectCountInstruction : DrawListInstruction {
+		RDD::BufferID buffer;
+		uint32_t offset = 0;
+		RDD::BufferID count_buffer;
+		uint32_t count_buffer_offset = 0;
+		uint32_t max_draw_count = 0;
+		uint32_t stride = 0;
+	};
+
+	struct DrawListDrawIndexedIndirectCountInstruction : DrawListInstruction {
+		RDD::BufferID buffer;
+		uint32_t offset = 0;
+		RDD::BufferID count_buffer;
+		uint32_t count_buffer_offset = 0;
+		uint32_t max_draw_count = 0;
+		uint32_t stride = 0;
+	};
+
 	struct DrawListEndRenderPassInstruction : DrawListInstruction {
 		// No contents.
 	};
@@ -750,6 +771,38 @@ private:
 	struct ComputeListDispatchIndirectInstruction : ComputeListInstruction {
 		RDD::BufferID buffer;
 		uint32_t offset = 0;
+	};
+
+	struct ComputeListPipelineBarrierInstruction : ComputeListInstruction {
+		BitField<RDD::PipelineStageBits> src_stages = {};
+		BitField<RDD::PipelineStageBits> dst_stages = {};
+		uint32_t memory_barriers_count = 0;
+		uint32_t buffer_barriers_count = 0;
+		uint32_t texture_barriers_count = 0;
+
+		_FORCE_INLINE_ RDD::MemoryAccessBarrier *memory_barriers() {
+			return reinterpret_cast<RDD::MemoryAccessBarrier *>(&this[1]);
+		}
+
+		_FORCE_INLINE_ const RDD::MemoryAccessBarrier *memory_barriers() const {
+			return reinterpret_cast<const RDD::MemoryAccessBarrier *>(&this[1]);
+		}
+
+		_FORCE_INLINE_ RDD::BufferBarrier *buffer_barriers() {
+			return reinterpret_cast<RDD::BufferBarrier *>(&memory_barriers()[memory_barriers_count]);
+		}
+
+		_FORCE_INLINE_ const RDD::BufferBarrier *buffer_barriers() const {
+			return reinterpret_cast<const RDD::BufferBarrier *>(&memory_barriers()[memory_barriers_count]);
+		}
+
+		_FORCE_INLINE_ RDD::TextureBarrier *texture_barriers() {
+			return reinterpret_cast<RDD::TextureBarrier *>(&buffer_barriers()[buffer_barriers_count]);
+		}
+
+		_FORCE_INLINE_ const RDD::TextureBarrier *texture_barriers() const {
+			return reinterpret_cast<const RDD::TextureBarrier *>(&buffer_barriers()[buffer_barriers_count]);
+		}
 	};
 
 	struct ComputeListSetPushConstantInstruction : ComputeListInstruction {
@@ -912,6 +965,7 @@ public:
 	void add_compute_list_bind_uniform_sets(RDD::ShaderID p_shader, VectorView<RDD::UniformSetID> p_uniform_set, uint32_t p_first_set_index, uint32_t p_set_count);
 	void add_compute_list_dispatch(uint32_t p_x_groups, uint32_t p_y_groups, uint32_t p_z_groups);
 	void add_compute_list_dispatch_indirect(RDD::BufferID p_buffer, uint32_t p_offset);
+	void add_compute_list_pipeline_barrier(BitField<RDD::PipelineStageBits> p_src_stages, BitField<RDD::PipelineStageBits> p_dst_stages, VectorView<RDD::MemoryAccessBarrier> p_memory_barriers, VectorView<RDD::BufferBarrier> p_buffer_barriers, VectorView<RDD::TextureBarrier> p_texture_barriers);
 	void add_compute_list_set_push_constant(RDD::ShaderID p_shader, const void *p_data, uint32_t p_data_size);
 	void add_compute_list_uniform_set_prepare_for_use(RDD::ShaderID p_shader, RDD::UniformSetID p_uniform_set, uint32_t set_index);
 	void add_compute_list_usage(ResourceTracker *p_tracker, ResourceUsage p_usage);
@@ -929,6 +983,8 @@ public:
 	void add_draw_list_draw_indexed(uint32_t p_index_count, uint32_t p_instance_count, uint32_t p_first_index);
 	void add_draw_list_draw_indirect(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride);
 	void add_draw_list_draw_indexed_indirect(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride);
+	void add_draw_list_draw_indirect_count(RDD::BufferID p_buffer, uint32_t p_offset, RDD::BufferID p_count_buffer, uint32_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride);
+	void add_draw_list_draw_indexed_indirect_count(RDD::BufferID p_buffer, uint32_t p_offset, RDD::BufferID p_count_buffer, uint32_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride);
 	void add_draw_list_execute_commands(RDD::CommandBufferID p_command_buffer);
 	void add_draw_list_next_subpass(RDD::CommandBufferType p_command_buffer_type);
 	void add_draw_list_set_blend_constants(const Color &p_color);
