@@ -25,6 +25,15 @@ layout(rg8ui, set = 3, binding = 0) uniform restrict writeonly uimage2D dest_vox
 
 #endif
 
+#ifdef MODE_RESOLVE_MATERIAL_PAYLOAD
+layout(set = 0, binding = 0) uniform sampler2DMS source_depth;
+layout(set = 0, binding = 1) uniform usampler2DMS source_material_payload;
+layout(set = 0, binding = 2) uniform sampler2DMS source_material_albedo;
+
+layout(rg16ui, set = 1, binding = 0) uniform restrict writeonly uimage2D dest_material_payload;
+layout(rgba16f, set = 1, binding = 1) uniform restrict writeonly image2D dest_material_albedo;
+#endif
+
 layout(push_constant, std430) uniform Params {
 	ivec2 screen_size;
 	int sample_count;
@@ -50,10 +59,14 @@ void main() {
 
 #endif
 
-#ifdef MODE_RESOLVE_GI
+#if defined(MODE_RESOLVE_GI) || defined(MODE_RESOLVE_MATERIAL_PAYLOAD)
 
 	float best_depth = 1e20;
 	vec4 best_normal_roughness = vec4(0.0);
+#ifdef MODE_RESOLVE_MATERIAL_PAYLOAD
+	uvec2 best_material_payload = uvec2(0u);
+	vec4 best_material_albedo = vec4(0.0);
+#endif
 #ifdef VOXEL_GI_RESOLVE
 	uvec2 best_voxel_gi;
 #endif
@@ -219,18 +232,28 @@ void main() {
 	}
 #endif
 	best_depth = texelFetch(source_depth, pos, best_index).r;
+#ifdef MODE_RESOLVE_MATERIAL_PAYLOAD
+	best_material_payload = texelFetch(source_material_payload, pos, best_index).rg;
+	best_material_albedo = texelFetch(source_material_albedo, pos, best_index);
+#else
 	best_normal_roughness = texelFetch(source_normal_roughness, pos, best_index);
 #ifdef VOXEL_GI_RESOLVE
 	best_voxel_gi = texelFetch(source_voxel_gi, pos, best_index).rg;
 #endif
+#endif
 
 #endif
 
+#ifdef MODE_RESOLVE_MATERIAL_PAYLOAD
+	imageStore(dest_material_payload, pos, uvec4(best_material_payload, 0u, 0u));
+	imageStore(dest_material_albedo, pos, best_material_albedo);
+#else
 	imageStore(dest_depth, pos, vec4(best_depth));
 	imageStore(dest_normal_roughness, pos, vec4(best_normal_roughness));
 #ifdef VOXEL_GI_RESOLVE
 	imageStore(dest_voxel_gi, pos, uvec4(best_voxel_gi, 0, 0));
 #endif
+#endif // MODE_RESOLVE_MATERIAL_PAYLOAD
 
 #endif
 }

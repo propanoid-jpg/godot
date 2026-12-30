@@ -50,6 +50,10 @@
 
 #define RB_TEX_SPECULAR SNAME("specular")
 #define RB_TEX_SPECULAR_MSAA SNAME("specular_msaa")
+#define RB_TEX_MATERIAL_PAYLOAD SNAME("material_payload")
+#define RB_TEX_MATERIAL_PAYLOAD_MSAA SNAME("material_payload_msaa")
+#define RB_TEX_MATERIAL_ALBEDO SNAME("material_albedo")
+#define RB_TEX_MATERIAL_ALBEDO_MSAA SNAME("material_albedo_msaa")
 #define RB_TEX_NORMAL_ROUGHNESS SNAME("normal_roughness")
 #define RB_TEX_NORMAL_ROUGHNESS_MSAA SNAME("normal_roughness_msaa")
 #define RB_TEX_VOXEL_GI SNAME("voxel_gi")
@@ -129,6 +133,20 @@ public:
 		RID get_specular(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_SPECULAR, p_layer, 0); }
 		RID get_specular_msaa(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_SPECULAR_MSAA, p_layer, 0); }
 
+		void ensure_material_payload();
+		bool has_material_payload() const { return render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_MATERIAL_PAYLOAD); }
+		RID get_material_payload() const { return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_MATERIAL_PAYLOAD); }
+		RID get_material_payload(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_MATERIAL_PAYLOAD, p_layer, 0); }
+		RID get_material_payload_msaa() const { return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_MATERIAL_PAYLOAD_MSAA); }
+		RID get_material_payload_msaa(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_MATERIAL_PAYLOAD_MSAA, p_layer, 0); }
+
+		void ensure_material_albedo();
+		bool has_material_albedo() const { return render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_MATERIAL_ALBEDO); }
+		RID get_material_albedo() const { return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_MATERIAL_ALBEDO); }
+		RID get_material_albedo(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_MATERIAL_ALBEDO, p_layer, 0); }
+		RID get_material_albedo_msaa() const { return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_MATERIAL_ALBEDO_MSAA); }
+		RID get_material_albedo_msaa(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_MATERIAL_ALBEDO_MSAA, p_layer, 0); }
+
 		void ensure_normal_roughness_texture();
 		bool has_normal_roughness() const { return render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_NORMAL_ROUGHNESS); }
 		RID get_normal_roughness() const { return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_NORMAL_ROUGHNESS); }
@@ -161,6 +179,10 @@ public:
 
 		static RD::DataFormat get_specular_format();
 		static uint32_t get_specular_usage_bits(bool p_resolve, bool p_msaa, bool p_storage);
+		static RD::DataFormat get_material_payload_format();
+		static uint32_t get_material_payload_usage_bits(bool p_resolve, bool p_msaa, bool p_storage);
+		static RD::DataFormat get_material_albedo_format();
+		static uint32_t get_material_albedo_usage_bits(bool p_resolve, bool p_msaa, bool p_storage);
 		static RD::DataFormat get_normal_roughness_format();
 		static uint32_t get_normal_roughness_usage_bits(bool p_resolve, bool p_msaa, bool p_storage);
 		static RD::DataFormat get_voxelgi_format();
@@ -214,6 +236,7 @@ private:
 		COLOR_PASS_FLAG_SEPARATE_SPECULAR = 1 << 1,
 		COLOR_PASS_FLAG_MULTIVIEW = 1 << 2,
 		COLOR_PASS_FLAG_MOTION_VECTORS = 1 << 3,
+		COLOR_PASS_FLAG_MATERIAL_PAYLOAD = 1 << 4,
 	};
 
 	struct GeometryInstanceSurfaceDataCache;

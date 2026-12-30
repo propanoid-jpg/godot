@@ -1145,6 +1145,7 @@ void main() {
 	float metallic_highp = 0.0;
 	float specular_highp = 0.5;
 	vec3 emission_highp = vec3(0.0);
+	uvec2 material_payload_custom = uvec2(0u, 0u);
 	float roughness_highp = 1.0;
 	float rim_highp = 0.0;
 	float rim_tint_highp = 0.0;

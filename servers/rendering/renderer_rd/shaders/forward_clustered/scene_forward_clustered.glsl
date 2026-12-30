@@ -1061,16 +1061,21 @@ layout(location = 1) out uvec2 voxel_gi_buffer;
 #ifdef MODE_SEPARATE_SPECULAR
 
 layout(location = 0) out vec4 diffuse_buffer; //diffuse (rgb) and roughness
-layout(location = 1) out vec4 specular_buffer; //specular and SSS (subsurface scatter)
+layout(location = 3) out vec4 specular_buffer; //specular and SSS (subsurface scatter)
 #else
 
 layout(location = 0) out vec4 frag_color;
 #endif // MODE_SEPARATE_SPECULAR
 
+#ifdef MODE_MATERIAL_PAYLOAD
+layout(location = 1) out uvec2 material_payload_buffer;
+layout(location = 2) out vec4 material_albedo_buffer;
+#endif // MODE_MATERIAL_PAYLOAD
+
 #endif // RENDER DEPTH
 
 #ifdef MOTION_VECTORS
-layout(location = 2) out vec2 motion_vector;
+layout(location = 4) out vec2 motion_vector;
 #endif
 
 #include "../scene_forward_aa_inc.glsl"
@@ -1231,6 +1236,7 @@ void fragment_shader(in SceneData scene_data) {
 	float metallic_highp = 0.0;
 	float specular = 0.5;
 	vec3 emission = vec3(0.0);
+	uvec2 material_payload_custom = uvec2(0u, 0u);
 	float roughness_highp = 1.0;
 	float rim = 0.0;
 	float rim_tint = 0.0;
@@ -3045,6 +3051,38 @@ void fragment_shader(in SceneData scene_data) {
 
 //nothing happens, so a tree-ssa optimizer will result in no fragment shader :)
 #else
+
+#ifdef MODE_MATERIAL_PAYLOAD
+	{
+		const uint MM_MRT1_SURFACE_BIT = 1u << 0u;
+		const uint MM_MRT1_UNSHADED_BIT = 1u << 1u;
+		const uint MM_MRT1_UNSPECULAR_BIT = 1u << 2u;
+		const uint MM_MRT1_NO_FOG_BIT = 1u << 3u;
+		const uint MM_MRT1_WRAP_BIT = 1u << 6u;
+
+		uint payload_id = material_payload_custom.x & 0xFFFFu;
+		uint payload_flags = (material_payload_custom.y & 0x03FFu) | MM_MRT1_SURFACE_BIT;
+#ifndef MATERIAL_PAYLOAD_USED
+		payload_flags |= MM_MRT1_UNSPECULAR_BIT;
+#endif
+#ifdef SPECULAR_DISABLED
+		payload_flags |= MM_MRT1_UNSPECULAR_BIT;
+#endif
+#ifdef MODE_UNSHADED
+		payload_flags |= MM_MRT1_UNSHADED_BIT;
+#endif
+#if defined(FOG_DISABLED) || defined(CUSTOM_FOG_USED)
+		payload_flags |= MM_MRT1_NO_FOG_BIT;
+#endif
+#ifdef DIFFUSE_LAMBERT_WRAP
+		payload_flags |= MM_MRT1_WRAP_BIT;
+#endif
+		uint rough6 = uint(clamp(roughness, 0.0, 1.0) * 63.0 + 0.5) & 63u;
+		payload_flags |= (rough6 << 10u);
+		material_payload_buffer = uvec2(payload_id, payload_flags);
+		material_albedo_buffer = vec4(max(albedo, vec3(0.0)), clamp(metallic, 0.0, 1.0));
+	}
+#endif // MODE_MATERIAL_PAYLOAD
 
 	// multiply by albedo
 	diffuse_light *= albedo; // ambient must be multiplied by albedo at the end

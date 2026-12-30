@@ -2207,6 +2207,7 @@ void main() {
 	float metallic = 0.0;
 	float specular = 0.5;
 	vec3 emission = vec3(0.0);
+	uvec2 material_payload_custom = uvec2(0u, 0u);
 	float roughness = 1.0;
 	float rim = 0.0;
 	float rim_tint = 0.0;

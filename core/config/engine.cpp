@@ -188,6 +188,7 @@ Dictionary Engine::get_mm_fork_info() const {
 	features.push_back("resource_loader_unclaimed_token_cleanup");
 	features.push_back("spatial_shader_readonly_storage_buffer");
 	features.push_back("compositor_effect_pre_depth");
+	features.push_back("forward_plus_material_payload_mrt1");
 #if defined(D3D12_ENABLED)
 	features.push_back("d3d12");
 	features.push_back("multimesh_external_indirect_multi_draw");
@@ -202,7 +203,8 @@ bool Engine::has_mm_fork_feature(const StringName &p_feature) const {
 	if (feature == "multimesh_indirect_command_lifetime" ||
 			feature == "resource_loader_unclaimed_token_cleanup" ||
 			feature == "spatial_shader_readonly_storage_buffer" ||
-			feature == "compositor_effect_pre_depth") {
+			feature == "compositor_effect_pre_depth" ||
+			feature == "forward_plus_material_payload_mrt1") {
 		return true;
 	}
 #if defined(D3D12_ENABLED)
